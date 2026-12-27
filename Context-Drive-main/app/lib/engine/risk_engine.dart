@@ -508,7 +508,7 @@ class RiskEngine {
       final sevCmp = _severity(b.severity).compareTo(_severity(a.severity));
       if (sevCmp != 0) return sevCmp;
       if (context.evaluationMode == EvaluationMode.contextDrive2) {
-        return _domainPriority(b.domain).compareTo(_domainPriority(a.domain));
+        return _candidatePriority(b).compareTo(_candidatePriority(a));
       }
       return 0;
     });
@@ -611,43 +611,43 @@ class RiskEngine {
       );
     }
 
-    // Collect simultaneous secondary hazard labels (e.g., Pothole alongside a
-    // closing Vehicle, or Speed Breaker alongside a Pothole) so no co-occurring
-    // threat is silently hidden behind the primary alert.
+    // Strict Option B secondary visual badge whitelist:
+    // Allow at most 1 strongly confirmed acute road hazard (`Pothole` or
+    // `Speed Breaker` with >= 3 visible frames and meanConfidence >= 0.55)
+    // alongside the main alert. Never attach cracks, IMU bumps, motion blips,
+    // or low-confidence detections — and never alter alert text or TTS.
     final secondaryLabels = <String>[];
+    bool isStrongAcuteHazard(TrackedRoadHazard h) =>
+        h.isConfirmed &&
+        h.hazardClass.isAcuteShockHazard &&
+        h.visibleFrames >= 3 &&
+        h.meanConfidence >= 0.55;
+
     if (primary.domain == 'road' && primary.roadAssessment != null) {
       for (final h in primary.roadAssessment!.activeHazards) {
-        if (h.isConfirmed) {
+        if (isStrongAcuteHazard(h) &&
+            !explanation.title.toLowerCase().contains(h.hazardClass.displayName.toLowerCase())) {
           secondaryLabels.add(h.hazardClass.displayName);
+          break;
         }
       }
     }
-    for (final c in candidates.skip(1)) {
-      if (c.domain == 'road' && c.roadAssessment != null) {
+    if (secondaryLabels.isEmpty) {
+      for (final c in candidates.skip(1)) {
+        if (c.domain != 'road' || c.roadAssessment == null) continue;
         final ra = c.roadAssessment!;
-        var addedFromRoad = false;
-        if (ra.primaryHazard != null) {
-          secondaryLabels.add(ra.primaryHazard!.hazardClass.displayName);
-          addedFromRoad = true;
+        final p = ra.primaryHazard;
+        if (p != null && isStrongAcuteHazard(p)) {
+          secondaryLabels.add(p.hazardClass.displayName);
+          break;
         }
         for (final h in ra.activeHazards) {
-          if (h.isConfirmed) {
+          if (isStrongAcuteHazard(h)) {
             secondaryLabels.add(h.hazardClass.displayName);
-            addedFromRoad = true;
+            break;
           }
         }
-        if (!addedFromRoad && ra.corroboratedHazard != null) {
-          secondaryLabels.add(ra.corroboratedHazard!.hazardClass.displayName);
-          addedFromRoad = true;
-        }
-        if (!addedFromRoad) {
-          secondaryLabels.add('Road Bump');
-        }
-      } else if (c.domain == 'traffic') {
-        final cls = c.tempoEntity?.objectClass ?? c.tempoStructured?.objectClass;
-        secondaryLabels.add(AlertExplanationGenerator.normalizeVehicleClass(cls));
-      } else if (c.domain == 'motion') {
-        secondaryLabels.add(c.title ?? c.name);
+        if (secondaryLabels.isNotEmpty) break;
       }
     }
     if (secondaryLabels.isNotEmpty) {
@@ -699,11 +699,32 @@ class RiskEngine {
         RiskLevel.critical => 3,
       };
 
-  int _domainPriority(String domain) => switch (domain) {
-        'traffic' => 3,
-        'road' => 2,
-        'motion' => 1,
-        'environment' => 0,
-        _ => 0,
-      };
+  /// 4-tier tie-breaker within equal severity:
+  /// 4 = Pedestrian / Cyclist / Animal (most vulnerable)
+  /// 3 = Vehicles
+  /// 2 = Potholes & road damage
+  /// 1 = Motion / IMU
+  /// 0 = Environment
+  int _candidatePriority(_Candidate c) {
+    if (c.domain == 'traffic') {
+      final cls = (c.tempoEntity?.objectClass ??
+              c.tempoStructured?.objectClass ??
+              c.hazardClass ??
+              '')
+          .trim()
+          .toLowerCase();
+      if (const {'person', 'pedestrian', 'bicycle', 'cyclist', 'animal'}
+              .contains(cls) ||
+          c.name == 'Vulnerable road user approaching') {
+        return 4;
+      }
+      return 3;
+    }
+    return switch (c.domain) {
+      'road' => 2,
+      'motion' => 1,
+      'environment' => 0,
+      _ => 0,
+    };
+  }
 }

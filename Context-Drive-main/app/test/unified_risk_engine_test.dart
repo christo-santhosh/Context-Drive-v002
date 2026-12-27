@@ -163,7 +163,7 @@ void main() {
       expect(res.activeEvents.length, greaterThanOrEqualTo(2));
     });
 
-    test('Vehicle closing in + confirmed pothole includes Pothole secondary label in explanation and TTS', () {
+    test('Vehicle closing in + strong confirmed pothole keeps clean main text/TTS with Pothole visual badge only', () {
       final t = DateTime(2026, 5, 1, 10, 0);
       final pothole = TrackedRoadHazard(
         trackId: 9,
@@ -240,12 +240,93 @@ void main() {
       final res = engine.assessRisk(ctx);
       expect(res.primaryDomain, 'traffic');
       expect(res.explanation, isNotNull);
-      expect(res.explanation!.secondaryHazardLabels, contains('Pothole'));
-      expect(res.explanation!.visualMessage, contains('Also: Pothole'));
-      expect(res.explanation!.audioMessage, contains('Also: Pothole'));
+      // Visual-only secondary badge present for high-confidence pothole (>=3 frames, >=0.55)
+      expect(res.explanation!.secondaryHazardLabels, ['Pothole']);
+      // Main alert text & TTS stay clean and short (no "Also: ...")
+      expect(res.explanation!.visualMessage, isNot(contains('Also:')));
+      expect(res.explanation!.audioMessage, isNot(contains('Also:')));
     });
 
-    test('Multiple road hazards together (Pothole + Speed Breaker) surface secondary road hazard label', () {
+    test('Weak pothole (<3 frames or <0.55 conf) does not attach secondary badge over main alert', () {
+      final t = DateTime(2026, 5, 1, 10, 0);
+      final weakPothole = TrackedRoadHazard(
+        trackId: 12,
+        hazardClass: RoadHazardClass.pothole,
+        smoothedBox: const Rect.fromLTRB(0.32, 0.72, 0.62, 0.88),
+        confidence: 0.42,
+        firstSeen: t,
+      )..visibleFrames = 2;
+
+      final roadAssessment = RoadGuardRiskEngine().evaluate(
+        trackedHazards: [weakPothole],
+        rawDetections: const [],
+        sensorSnapshot: const SensorAnalyticsSnapshot(),
+        speedVariationKmh: 0.0,
+        currentSpeedKmh: 45.0,
+        adverseWeather: false,
+      );
+
+      final carEntity = TemporalEntityState(
+        trackId: 1,
+        objectClass: 'car',
+        objectType: RoadObjectType.roadVehicle,
+        firstSeen: t,
+        lastSeen: t.add(const Duration(seconds: 2)),
+        visibleFrames: 5,
+        missedFrames: 0,
+        status: EntityInteractionStatus.approaching,
+        inForwardCorridor: true,
+      )..confidenceHistory.add(0.90);
+
+      final ctx = ContextVector(
+        currentSpeed: 45.0,
+        currentSpeedLimit: 60,
+        weatherCategory: WeatherCategory.clear,
+        daylightCondition: DaylightCondition.day,
+        visibilityMeters: 10000,
+        isWeatherAvailable: true,
+        nearbyVehicles: 1,
+        nearbyVrus: 0,
+        closestVehicleDistance: 0.14,
+        isClosingIn: true,
+        motion: MotionClassification.normal,
+        roadHazard: roadAssessment,
+        tempoRisk: TemporalRiskAssessment(
+          sceneState: const TempoSceneState(
+            objectCount: 1,
+            corridorObjectCount: 1,
+            sceneDensity: 0.3,
+            maxRisk: 0.82,
+            calibratedThreshold: 0.56,
+            warningHypothesis: 3,
+            warningAge: 3,
+            warningActive: true,
+            warningLevel: TempoWarningLevel.high,
+            estimatedMemoryBytes: 420,
+          ),
+          entities: [carEntity],
+          interactions: const {},
+          highestRiskEntity: carEntity,
+          explanation: const StructuredTrafficExplanation(
+            levelLabel: 'HIGH',
+            direction: 'front',
+            objectClass: 'car',
+            rateCategory: 'rapidly',
+            closureRateNormalizedPerSec: 0.25,
+            closureRatePxPerSec: 120,
+            durationSeconds: 2.0,
+            meanConfidence: 0.90,
+            summary: 'HIGH risk: front car closing rapidly.',
+          ),
+        ),
+      );
+
+      final res = engine.assessRisk(ctx);
+      expect(res.primaryDomain, 'traffic');
+      expect(res.explanation!.secondaryHazardLabels, isEmpty);
+    });
+
+    test('Multiple road hazards together (Pothole + Speed Breaker) show max 1 secondary visual badge without altering text', () {
       final t = DateTime(2026, 5, 1, 10, 0);
       final pothole = TrackedRoadHazard(
         trackId: 1,
@@ -290,11 +371,11 @@ void main() {
       expect(res.primaryDomain, 'road');
       expect(res.explanation, isNotNull);
       expect(res.explanation!.title, 'Speed Breaker Ahead');
-      expect(res.explanation!.secondaryHazardLabels, contains('Pothole'));
-      expect(res.explanation!.visualMessage, contains('Pothole'));
+      expect(res.explanation!.secondaryHazardLabels, ['Pothole']);
+      expect(res.explanation!.visualMessage, isNot(contains('Also:')));
     });
 
-    test('AlertExplanation.withSecondaryHazards skips empty lists and deduplicates primary matches', () {
+    test('AlertExplanation.withSecondaryHazards enforces max 1 badge, skips empty lists, and deduplicates primary matches', () {
       const base = AlertExplanation(
         level: RiskLevel.high,
         domain: 'road',
@@ -305,6 +386,10 @@ void main() {
       );
       expect(identical(base, base.withSecondaryHazards(const [])), isTrue);
       expect(identical(base, base.withSecondaryHazards(const ['Pothole', 'pothole'])), isTrue);
+      final one = base.withSecondaryHazards(const ['Speed Breaker', 'Alligator Crack']);
+      expect(one.secondaryHazardLabels, ['Speed Breaker']);
+      expect(one.visualMessage, 'Pothole detected ahead.');
+      expect(one.audioMessage, 'High risk. Pothole detected ahead.');
     });
   });
 }

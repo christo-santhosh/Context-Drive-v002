@@ -40,9 +40,10 @@ class AlertExplanation {
     this.secondaryHazardLabels = const [],
   });
 
-  /// Returns a copy carrying additional simultaneous hazard labels in both the
-  /// badge metadata and the visual/audio alert messages. Returns `this`
-  /// unchanged when [labels] is empty.
+  /// Returns a copy carrying at most one visual-only secondary hazard badge
+  /// (e.g., high-confidence `Pothole` alongside a closing `Car`) without
+  /// modifying [visualMessage] or [audioMessage], keeping the main alert text
+  /// and spoken warning short and unambiguous.
   AlertExplanation withSecondaryHazards(List<String> labels) {
     if (labels.isEmpty) return this;
     final merged = <String>[...secondaryHazardLabels];
@@ -53,26 +54,17 @@ class AlertExplanation {
     };
     final added = <String>[];
     for (final raw in labels) {
+      if (merged.isNotEmpty) break; // Show at most 1 secondary visual badge
       final clean = raw.trim();
       if (clean.isEmpty) continue;
       final lower = clean.toLowerCase();
       if (existingLower.contains(lower)) continue;
-      // Skip if the primary title already mentions this exact hazard word.
       if (title.toLowerCase().contains(lower)) continue;
       existingLower.add(lower);
       merged.add(clean);
       added.add(clean);
     }
     if (added.isEmpty) return this;
-    final suffix = added.join(', ');
-    final nextVisual = visualMessage.contains('Also: $suffix')
-        ? visualMessage
-        : '$visualMessage Also: $suffix.';
-    final nextAudio = (audioMessage.isEmpty || level == RiskLevel.low)
-        ? audioMessage
-        : (audioMessage.contains('Also: $suffix')
-            ? audioMessage
-            : '$audioMessage Also: $suffix ahead.');
     return AlertExplanation(
       level: level,
       domain: domain,
@@ -82,8 +74,8 @@ class AlertExplanation {
       approachDescription: approachDescription,
       trackedDuration: trackedDuration,
       detectionConfidence: detectionConfidence,
-      visualMessage: nextVisual,
-      audioMessage: nextAudio,
+      visualMessage: visualMessage,
+      audioMessage: audioMessage,
       recommendedAction: recommendedAction,
       isPassive: isPassive,
       secondaryHazardLabels: List.unmodifiable(merged),

@@ -1120,38 +1120,18 @@ class RiskManager extends ChangeNotifier {
     _lastRiskEvaluationDurationMs = engineTimer.elapsedMicroseconds ~/ 1000;
     _scheduler.recordRiskEvaluation(durationMs: _lastRiskEvaluationDurationMs);
 
+    // Live camera hazards ALWAYS take priority over GPS-proximity alerts
+    // (which carry ~10–25 m positioning uncertainty). Only promote a mapped or
+    // demo proximity alert when no live camera hazard is active.
     final mappedAlert = _demoReplaySync.isEnabled
         ? _demoReplaySync.activeProximityAlert
         : _evaluateLiveMappedHazardProximity(now);
-    if (mappedAlert != null) {
+    if (mappedAlert != null && !assessment.hasHazard) {
       final mappedRisk = mappedAlert.toRiskAssessment();
-      if (!assessment.hasHazard ||
-          _riskSeverity(mappedRisk.level) > _riskSeverity(assessment.level)) {
-        final mergedMapped = (assessment.hasHazard &&
-                assessment.explanation != null &&
-                mappedRisk.explanation != null)
-            ? mappedRisk.explanation!.withSecondaryHazards([
-                assessment.explanation!.hazardClass,
-                ...assessment.explanation!.secondaryHazardLabels,
-              ])
-            : mappedRisk.explanation;
-        assessment = mappedRisk.copyWith(
-          whatHappened: mergedMapped?.visualMessage ?? mappedRisk.whatHappened,
-          explanation: mergedMapped,
-          roadSafetyScore:
-              math.min(assessment.roadSafetyScore, mappedRisk.roadSafetyScore),
-        );
-      } else if (assessment.hasHazard && assessment.explanation != null) {
-        final withMapped = assessment.explanation!.withSecondaryHazards([
-          mappedAlert.hazard.hazardClass.displayName,
-        ]);
-        if (!identical(withMapped, assessment.explanation)) {
-          assessment = assessment.copyWith(
-            whatHappened: withMapped.visualMessage,
-            explanation: withMapped,
-          );
-        }
-      }
+      assessment = mappedRisk.copyWith(
+        roadSafetyScore:
+            math.min(assessment.roadSafetyScore, mappedRisk.roadSafetyScore),
+      );
     }
 
     _safetyScoreSum += assessment.roadSafetyScore;
@@ -1866,9 +1846,7 @@ class RiskManager extends ChangeNotifier {
         _currentAssessment.recommendation != next.recommendation ||
         curExp?.direction != nextExp?.direction ||
         curExp?.approachDescription != nextExp?.approachDescription ||
-        curExp?.trackedDuration != nextExp?.trackedDuration ||
-        (curExp?.secondaryHazardLabels.join(',') ?? '') !=
-            (nextExp?.secondaryHazardLabels.join(',') ?? '');
+        curExp?.trackedDuration != nextExp?.trackedDuration;
 
     if (explanationChanged) {
       _currentAssessment = next.copyWith(
