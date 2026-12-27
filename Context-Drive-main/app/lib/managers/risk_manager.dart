@@ -115,6 +115,7 @@ class RiskManager extends ChangeNotifier {
   ImuService get imuService => _imuService;
   HazardStore get hazardStore => _hazardStore;
   CloudSyncService get cloudSyncService => _cloudSyncService;
+  RiskAlertService get riskAlertService => _riskAlertService;
   AdaptiveInferenceScheduler get inferenceScheduler => _scheduler;
   PerceptionCoordinator get perceptionCoordinator => _perceptionCoordinator;
   SpeedLimitService get speedLimitService => _speedLimitService;
@@ -869,6 +870,7 @@ class RiskManager extends ChangeNotifier {
         bumpPeakMps2:
             sensorCorroborated ? _latestSensorSnapshot.dynamicAccelerationMps2 : null,
         source: currentSessionSource,
+        reporterId: _cloudSyncService.reporterId,
         encountered: track.encountered,
       );
       if (_cloudSyncService.isConfigured) {

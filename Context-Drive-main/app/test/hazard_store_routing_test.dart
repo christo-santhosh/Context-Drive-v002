@@ -97,7 +97,16 @@ void main() {
         locationAccuracyMeters: 4.0,
         confidence: 0.90,
         observedAt: DateTime(2026, 5, 1),
-        source: 'carla',
+        source: 'physical',
+      );
+      await store.recordHazardObservation(
+        hazardClass: RoadHazardClass.speedBreaker,
+        observationLat: 12.9730,
+        observationLon: 77.5960,
+        locationAccuracyMeters: 5.0,
+        confidence: 0.90,
+        observedAt: DateTime(2026, 5, 1, 10, 1),
+        source: 'carla', // must NOT be uploaded to physical road_hazards table
       );
 
       // Unconfigured => strictly localOnly, returns 0 without throwing

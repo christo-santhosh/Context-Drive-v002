@@ -42,7 +42,7 @@ class HazardStore {
     return factory.openDatabase(
       dbPath,
       options: OpenDatabaseOptions(
-        version: 1,
+        version: 2,
         onCreate: (db, _) async {
           await db.execute('''
             CREATE TABLE hazards (
@@ -65,11 +65,21 @@ class HazardStore {
               bump_peak_mps2 REAL,
               source TEXT NOT NULL,
               encountered INTEGER NOT NULL DEFAULT 0,
-              sync_status TEXT NOT NULL DEFAULT 'pending'
+              sync_status TEXT NOT NULL DEFAULT 'pending',
+              description TEXT,
+              reporter_id TEXT,
+              report_count INTEGER NOT NULL DEFAULT 1,
+              is_simulated INTEGER NOT NULL DEFAULT 0
             )
           ''');
           await db.execute('''
             CREATE INDEX idx_hazards_class ON hazards(hazard_class)
+          ''');
+          await db.execute('''
+            CREATE INDEX idx_hazards_source ON hazards(source)
+          ''');
+          await db.execute('''
+            CREATE INDEX idx_hazards_dedup ON hazards(dedup_key)
           ''');
           await db.execute('''
             CREATE TABLE observed_segments (
@@ -114,6 +124,24 @@ class HazardStore {
             )
           ''');
         },
+        onUpgrade: (db, oldVersion, newVersion) async {
+          if (oldVersion < 2) {
+            await db.execute('ALTER TABLE hazards ADD COLUMN description TEXT');
+            await db.execute('ALTER TABLE hazards ADD COLUMN reporter_id TEXT');
+            await db.execute(
+              'ALTER TABLE hazards ADD COLUMN report_count INTEGER NOT NULL DEFAULT 1',
+            );
+            await db.execute(
+              'ALTER TABLE hazards ADD COLUMN is_simulated INTEGER NOT NULL DEFAULT 0',
+            );
+            await db.execute(
+              'CREATE INDEX IF NOT EXISTS idx_hazards_source ON hazards(source)',
+            );
+            await db.execute(
+              'CREATE INDEX IF NOT EXISTS idx_hazards_dedup ON hazards(dedup_key)',
+            );
+          }
+        },
       ),
     );
   }
@@ -133,6 +161,7 @@ class HazardStore {
     bool sensorCorroborated = false,
     double? bumpPeakMps2,
     required String source,
+    String? reporterId,
     bool encountered = false,
     double? forwardOffsetMeters,
   }) async {
@@ -144,12 +173,13 @@ class HazardStore {
         ? projectForwardCoordinate(observationLat, observationLon, bearingDegrees, offsetM)
         : (lat: observationLat, lon: observationLon);
 
-    // Search nearby hazards of same class within adaptive accuracy radius
+    // Search nearby REAL hazards of same class within adaptive accuracy radius.
+    // Never merge physical detections with simulated demo or cached community rows.
     final mergeRadiusMeters = math.max(15.0, math.min(locationAccuracyMeters * 1.2, 35.0));
     final candidates = await db.query(
       'hazards',
-      where: 'hazard_class = ?',
-      whereArgs: [hazardClass.key],
+      where: 'hazard_class = ? AND is_simulated = 0 AND source = ?',
+      whereArgs: [hazardClass.key, source],
     );
 
     HazardRecord? match;
@@ -221,28 +251,299 @@ class HazardStore {
       sensorCorroborated: sensorCorroborated,
       bumpPeakMps2: bumpPeakMps2,
       source: source,
+      reporterId: reporterId,
       encountered: encountered,
-      syncStatus: SyncStatus.pending,
+      syncStatus: source == 'physical' ? SyncStatus.pending : SyncStatus.localOnly,
     );
     final newId = await db.insert('hazards', record.toDbMap());
     return record.copyWith(id: newId);
   }
 
-  Future<List<HazardRecord>> fetchAllHazards() async {
+  /// Inserts a manually placed simulated demo hazard. Always flagged
+  /// `is_simulated = 1` and strictly isolated from physical road detections.
+  Future<HazardRecord> insertDemoHazard({
+    required RoadHazardClass hazardClass,
+    required double lat,
+    required double lon,
+    required int severity,
+    required double confidence,
+    String? description,
+    String? reporterId,
+    String source = 'demo',
+    SyncStatus syncStatus = SyncStatus.localOnly,
+    DateTime? observedAt,
+  }) async {
     final db = await database;
-    final rows = await db.query('hazards', orderBy: 'last_confirmed_at DESC');
+    final now = observedAt ?? DateTime.now();
+    final record = HazardRecord(
+      dedupKey: HazardRecord.buildDedupKey(hazardClass, lat, lon, simulated: true),
+      hazardClass: hazardClass,
+      observationLat: lat,
+      observationLon: lon,
+      estimatedHazardLat: lat,
+      estimatedHazardLon: lon,
+      locationAccuracyMeters: 1.0,
+      confidence: confidence.clamp(0.0, 1.0),
+      severity: severity.clamp(1, 25),
+      firstObservedAt: now,
+      lastConfirmedAt: now,
+      repeatCount: 1,
+      reportCount: 1,
+      source: source == 'demo_shared' ? 'demo_shared' : 'demo',
+      syncStatus: syncStatus,
+      description: description?.trim().isEmpty == true ? null : description?.trim(),
+      reporterId: reporterId,
+      isSimulated: true,
+    );
+    final newId = await db.insert('hazards', record.toDbMap());
+    return record.copyWith(id: newId);
+  }
+
+  /// Caches downloaded community hazards (or explicitly shared demo hazards)
+  /// without duplicating existing records or overwriting local physical records.
+  Future<int> upsertRemoteHazards(
+    List<HazardRecord> remoteRecords, {
+    String? localReporterId,
+    bool isDemoFeed = false,
+  }) async {
+    if (remoteRecords.isEmpty) return 0;
+    final db = await database;
+    var changed = 0;
+
+    for (final remote in remoteRecords) {
+      final sim = isDemoFeed || remote.isSimulated;
+      final normalized = remote.copyWith(
+        source: sim ? 'demo_shared' : 'community',
+        isSimulated: sim,
+        syncStatus: SyncStatus.synced,
+      );
+
+      // 1. Exact dedup_key match
+      final byKey = await db.query(
+        'hazards',
+        where: 'dedup_key = ?',
+        whereArgs: [normalized.dedupKey],
+        limit: 1,
+      );
+      if (byKey.isNotEmpty) {
+        final existing = HazardRecord.fromDbMap(byKey.first);
+        // Never overwrite a local physical record with a remote entry; only
+        // bump independent report count if reported by another user.
+        if (existing.source == 'physical' && !existing.isSimulated) {
+          if (normalized.reporterId != null &&
+              normalized.reporterId != existing.reporterId &&
+              normalized.reporterId != localReporterId) {
+            final updated = existing.copyWith(
+              reportCount: math.max(existing.reportCount + 1, normalized.reportCount),
+              lastConfirmedAt: normalized.lastConfirmedAt.isAfter(existing.lastConfirmedAt)
+                  ? normalized.lastConfirmedAt
+                  : existing.lastConfirmedAt,
+            );
+            await db.update('hazards', updated.toDbMap(), where: 'id = ?', whereArgs: [existing.id]);
+            changed++;
+          }
+          continue;
+        }
+        final updated = existing.copyWith(
+          confidence: math.max(existing.confidence, normalized.confidence),
+          severity: math.max(existing.severity, normalized.severity),
+          repeatCount: math.max(existing.repeatCount, normalized.repeatCount),
+          reportCount: math.max(existing.reportCount, normalized.reportCount),
+          sensorCorroborated: existing.sensorCorroborated || normalized.sensorCorroborated,
+          lastConfirmedAt: normalized.lastConfirmedAt.isAfter(existing.lastConfirmedAt)
+              ? normalized.lastConfirmedAt
+              : existing.lastConfirmedAt,
+          description: normalized.description ?? existing.description,
+          syncStatus: SyncStatus.synced,
+        );
+        await db.update('hazards', updated.toDbMap(), where: 'id = ?', whereArgs: [existing.id]);
+        changed++;
+        continue;
+      }
+
+      // 2. Spatial proximity dedup within 20m for same class & simulation flag
+      final nearbyRows = await db.query(
+        'hazards',
+        where: 'hazard_class = ? AND is_simulated = ?',
+        whereArgs: [normalized.hazardClass.key, sim ? 1 : 0],
+      );
+      HazardRecord? spatialMatch;
+      for (final row in nearbyRows) {
+        final rec = HazardRecord.fromDbMap(row);
+        final d = haversineMeters(
+          rec.estimatedHazardLat,
+          rec.estimatedHazardLon,
+          normalized.estimatedHazardLat,
+          normalized.estimatedHazardLon,
+        );
+        if (d <= 20.0) {
+          spatialMatch = rec;
+          break;
+        }
+      }
+      if (spatialMatch != null) {
+        if (spatialMatch.source == 'physical' && !spatialMatch.isSimulated) {
+          if (normalized.reporterId != null &&
+              normalized.reporterId != spatialMatch.reporterId &&
+              normalized.reporterId != localReporterId) {
+            final updated = spatialMatch.copyWith(
+              reportCount: math.max(spatialMatch.reportCount + 1, normalized.reportCount),
+            );
+            await db.update('hazards', updated.toDbMap(), where: 'id = ?', whereArgs: [spatialMatch.id]);
+            changed++;
+          }
+          continue;
+        }
+        final updated = spatialMatch.copyWith(
+          repeatCount: math.max(spatialMatch.repeatCount, normalized.repeatCount),
+          reportCount: math.max(spatialMatch.reportCount, normalized.reportCount),
+          lastConfirmedAt: normalized.lastConfirmedAt.isAfter(spatialMatch.lastConfirmedAt)
+              ? normalized.lastConfirmedAt
+              : spatialMatch.lastConfirmedAt,
+          syncStatus: SyncStatus.synced,
+        );
+        await db.update('hazards', updated.toDbMap(), where: 'id = ?', whereArgs: [spatialMatch.id]);
+        changed++;
+        continue;
+      }
+
+      await db.insert('hazards', normalized.toDbMap());
+      changed++;
+    }
+    return changed;
+  }
+
+  /// Removes ONLY manually created / shared simulated demo hazards.
+  /// Real physical and community records are strictly preserved.
+  Future<int> clearDemoHazards() async {
+    final db = await database;
+    return db.delete(
+      'hazards',
+      where: 'is_simulated = 1 OR source IN (?, ?)',
+      whereArgs: ['demo', 'demo_shared'],
+    );
+  }
+
+  /// Fetches hazards bounded geographically around `(centerLat, centerLon)`.
+  Future<List<HazardRecord>> fetchHazardsInRadius({
+    required double centerLat,
+    required double centerLon,
+    required double radiusMeters,
+    bool includePhysical = true,
+    bool includeCommunity = true,
+    bool includeDemo = true,
+  }) async {
+    final all = await fetchAllHazards();
+    return all.where((h) {
+      if (h.origin == HazardOrigin.physical && !includePhysical) return false;
+      if (h.origin == HazardOrigin.community && !includeCommunity) return false;
+      if (h.origin == HazardOrigin.demo && !includeDemo) return false;
+      final dist = haversineMeters(
+        centerLat,
+        centerLon,
+        h.estimatedHazardLat,
+        h.estimatedHazardLon,
+      );
+      return dist <= radiusMeters;
+    }).toList();
+  }
+
+  /// Returns separate counts by origin so demo hazards never pollute physical stats.
+  Future<Map<HazardOrigin, int>> fetchHazardCountsByOrigin() async {
+    final all = await fetchAllHazards();
+    var phys = 0;
+    var comm = 0;
+    var demo = 0;
+    for (final h in all) {
+      switch (h.origin) {
+        case HazardOrigin.physical:
+          phys++;
+          break;
+        case HazardOrigin.community:
+          comm++;
+          break;
+        case HazardOrigin.demo:
+          demo++;
+          break;
+      }
+    }
+    return {
+      HazardOrigin.physical: phys,
+      HazardOrigin.community: comm,
+      HazardOrigin.demo: demo,
+    };
+  }
+
+  Future<List<HazardRecord>> fetchAllHazards({bool includeSimulated = true}) async {
+    final db = await database;
+    final rows = await db.query(
+      'hazards',
+      where: includeSimulated ? null : 'is_simulated = 0 AND source NOT IN (?, ?)',
+      whereArgs: includeSimulated ? null : ['demo', 'demo_shared'],
+      orderBy: 'last_confirmed_at DESC',
+    );
     return rows.map(HazardRecord.fromDbMap).toList();
   }
 
+  /// Strictly returns ONLY genuine physical road-hazard records eligible for
+  /// community upload. Simulated demo, CARLA, replay, and cached community
+  /// records can never enter the real community upload queue.
   Future<List<HazardRecord>> fetchPendingSyncHazards({int limit = 50}) async {
     final db = await database;
     final rows = await db.query(
       'hazards',
-      where: 'sync_status IN (?, ?)',
-      whereArgs: [SyncStatus.pending.name, SyncStatus.failed.name],
+      where: 'sync_status IN (?, ?) AND source = ? AND is_simulated = 0',
+      whereArgs: [SyncStatus.pending.name, SyncStatus.failed.name, 'physical'],
       limit: limit,
     );
     return rows.map(HazardRecord.fromDbMap).toList();
+  }
+
+  /// Returns simulated demo hazards queued for explicit sharing to the isolated
+  /// `demo_shared_hazards` table (never mixed with `road_hazards`).
+  Future<List<HazardRecord>> fetchPendingDemoShareHazards({int limit = 50}) async {
+    final db = await database;
+    final rows = await db.query(
+      'hazards',
+      where: 'sync_status IN (?, ?) AND is_simulated = 1 AND source = ?',
+      whereArgs: [SyncStatus.pending.name, SyncStatus.failed.name, 'demo'],
+      limit: limit,
+    );
+    return rows.map(HazardRecord.fromDbMap).toList();
+  }
+
+  /// Exports local simulated demo hazards as portable JSON for explicit
+  /// User A -> User B sharing even when no cloud backend is configured.
+  Future<String> exportDemoHazardsAsJson() async {
+    final all = await fetchAllHazards(includeSimulated: true);
+    final demos = all.where((h) => h.origin == HazardOrigin.demo).toList();
+    return const JsonEncoder.withIndent('  ').convert({
+      'format': 'contextdrive_demo_hazards_v1',
+      'simulated': true,
+      'exportedAt': DateTime.now().toIso8601String(),
+      'hazards': demos.map((h) => h.toCloudJson(forDemoTable: true)).toList(),
+    });
+  }
+
+  /// Imports explicitly shared simulated hazards from portable JSON, tagging
+  /// every entry `source = 'demo_shared'` and `isSimulated = true`.
+  Future<int> importSharedDemoHazardsFromJson(String rawJson) async {
+    final decoded = jsonDecode(rawJson);
+    if (decoded is! Map<String, dynamic>) {
+      throw const FormatException('Expected a JSON object.');
+    }
+    final list = decoded['hazards'];
+    if (list is! List) {
+      throw const FormatException('Missing "hazards" list.');
+    }
+    final records = list
+        .whereType<Map>()
+        .map((m) => HazardRecord.fromCloudJson(
+              Map<String, dynamic>.from(m),
+              fromDemoTable: true,
+            ))
+        .toList();
+    return upsertRemoteHazards(records, isDemoFeed: true);
   }
 
   Future<void> markSyncStatus(List<int> ids, SyncStatus status) async {

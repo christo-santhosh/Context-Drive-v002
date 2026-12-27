@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
@@ -9,11 +11,25 @@ import '../models/hazard_record.dart';
 import '../models/road_hazard.dart';
 import '../services/carla_demo_service.dart';
 import '../services/gps_service.dart';
+import '../services/hazard_proximity_monitor.dart';
 import '../services/route_recommendation_service.dart';
+import 'widgets/demo_hazard_sheet.dart';
 import 'widgets/road_hazard_painter.dart';
 
-/// Interactive road-hazard map, heatmap density overlay, observed-coverage
-/// visualization, and hazard-aware alternative route recommender.
+enum _MapTapAction {
+  setDestination,
+  addDemoHazard,
+  setSimStart,
+  setSimEnd,
+  moveSimVehicle,
+}
+
+/// Interactive road-hazard map with:
+/// - Distinct Physical, Community, and Simulated Demo hazard layers + filters
+/// - Two-way Supabase sync (upload physical-only; download bounded community)
+/// - Dedicated Demo Mode for manual hazard placement & simulated driver movement
+/// - Proximity-based early warnings reusing [RiskAlertService] cooldown logic
+/// - Heatmap, observed coverage, offline grid, current-location & route comparison
 class RoadMapScreen extends StatefulWidget {
   const RoadMapScreen({
     super.key,
@@ -29,6 +45,7 @@ class RoadMapScreen extends StatefulWidget {
 class _RoadMapScreenState extends State<RoadMapScreen> {
   final MapController _mapController = MapController();
   late final RouteRecommendationService _routeService;
+  final HazardProximityMonitor _proximityMonitor = HazardProximityMonitor();
 
   List<HazardRecord> _hazards = const [];
   List<({double lat, double lon, String source, DateTime observedAt})> _coverage =
@@ -38,12 +55,33 @@ class _RoadMapScreenState extends State<RoadMapScreen> {
   LatLng? _currentUserLocation;
   double? _currentUserAccuracyMeters;
   RouteQueryResult? _routeResult;
+
   bool _isLoadingData = false;
   bool _isLoadingRoutes = false;
   bool _isLocating = false;
+  bool _isSyncing = false;
   bool _showHeatmap = true;
   bool _showOsmTiles = true;
+  bool _showClassFilters = false;
   bool _loadScheduled = false;
+
+  // Origin & class filters
+  bool _showPhysical = true;
+  bool _showCommunity = true;
+  bool _showDemo = true;
+  final Set<RoadHazardClass> _enabledClasses = Set.of(RoadHazardClass.values);
+
+  // Demo Mode & simulated vehicle movement
+  bool _demoMode = false;
+  _MapTapAction _tapAction = _MapTapAction.setDestination;
+  LatLng? _simStart;
+  LatLng? _simEnd;
+  LatLng? _simVehicle;
+  double? _simHeadingDeg;
+  double _simProgress = 0.0;
+  bool _simPlaying = false;
+  Timer? _simTimer;
+  ProximityHazardAlert? _activeProximityAlert;
 
   @override
   void initState() {
@@ -53,12 +91,49 @@ class _RoadMapScreenState extends State<RoadMapScreen> {
   }
 
   @override
+  void dispose() {
+    _simTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     if (!_loadScheduled) {
       _loadScheduled = true;
       _refreshStoreData();
     }
+  }
+
+  List<HazardRecord> get _visibleHazards => _hazards.where((h) {
+        if (h.origin == HazardOrigin.physical && !_showPhysical) return false;
+        if (h.origin == HazardOrigin.community && !_showCommunity) return false;
+        if (h.origin == HazardOrigin.demo && !_showDemo) return false;
+        return _enabledClasses.contains(h.hazardClass);
+      }).toList();
+
+  Map<HazardOrigin, int> get _originCounts {
+    var phys = 0;
+    var comm = 0;
+    var demo = 0;
+    for (final h in _hazards) {
+      switch (h.origin) {
+        case HazardOrigin.physical:
+          phys++;
+          break;
+        case HazardOrigin.community:
+          comm++;
+          break;
+        case HazardOrigin.demo:
+          demo++;
+          break;
+      }
+    }
+    return {
+      HazardOrigin.physical: phys,
+      HazardOrigin.community: comm,
+      HazardOrigin.demo: demo,
+    };
   }
 
   Future<void> _refreshStoreData() async {
@@ -77,10 +152,43 @@ class _RoadMapScreenState extends State<RoadMapScreen> {
           _selectedHazard = null;
         }
       });
+      if (_simVehicle != null) {
+        _checkProximity(_simVehicle!, _simHeadingDeg);
+      }
     } catch (_) {
       // Persistence may be disabled in desktop test VM
     } finally {
       if (mounted) setState(() => _isLoadingData = false);
+    }
+  }
+
+  Future<void> _syncCommunity({bool configureIfNeeded = true}) async {
+    if (_isSyncing || !mounted) return;
+    final rm = context.read<RiskManager>();
+    final sync = rm.cloudSyncService;
+    if (!sync.isConfigured) {
+      if (!configureIfNeeded) return;
+      final saved = await showCloudConfigDialog(context, sync);
+      if (!saved || !sync.isConfigured || !mounted) return;
+    }
+
+    setState(() => _isSyncing = true);
+    try {
+      final anchor = _currentAnchor(context);
+      final result = await sync.syncAll(
+        centerLat: anchor.latitude,
+        centerLon: anchor.longitude,
+        radiusKm: 15.0,
+        includeDemoFeed: _demoMode,
+        force: true,
+      );
+      await _refreshStoreData();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(result.statusMessage)),
+      );
+    } finally {
+      if (mounted) setState(() => _isSyncing = false);
     }
   }
 
@@ -101,7 +209,7 @@ class _RoadMapScreenState extends State<RoadMapScreen> {
     if (_hazards.isNotEmpty) {
       return LatLng(_hazards.first.estimatedHazardLat, _hazards.first.estimatedHazardLon);
     }
-    return const LatLng(0.0, 0.0);
+    return const LatLng(12.9716, 77.5946);
   }
 
   bool _hasValidCoordinate(BuildContext context) {
@@ -183,8 +291,228 @@ class _RoadMapScreenState extends State<RoadMapScreen> {
         _currentUserAccuracyMeters = pos!.accuracy;
       });
       _mapController.move(target, 16.0);
+      unawaited(_syncCommunity(configureIfNeeded: false));
     } finally {
       if (mounted) setState(() => _isLocating = false);
+    }
+  }
+
+  Future<void> _handleMapTap(LatLng latLng) async {
+    if (!_demoMode || _tapAction == _MapTapAction.setDestination) {
+      setState(() {
+        _destination = latLng;
+        _selectedHazard = null;
+      });
+      return;
+    }
+
+    switch (_tapAction) {
+      case _MapTapAction.addDemoHazard:
+        await _openAddDemoHazard(latLng);
+        break;
+      case _MapTapAction.setSimStart:
+        setState(() {
+          _simStart = latLng;
+          _simVehicle = latLng;
+          _simProgress = 0.0;
+          _simHeadingDeg = _simEnd != null
+              ? HazardProximityMonitor.bearingDegrees(
+                  latLng.latitude,
+                  latLng.longitude,
+                  _simEnd!.latitude,
+                  _simEnd!.longitude,
+                )
+              : null;
+          _tapAction = _simEnd == null ? _MapTapAction.setSimEnd : _MapTapAction.setDestination;
+        });
+        _proximityMonitor.reset();
+        _checkProximity(latLng, _simHeadingDeg);
+        break;
+      case _MapTapAction.setSimEnd:
+        setState(() {
+          _simEnd = latLng;
+          if (_simStart != null) {
+            _simHeadingDeg = HazardProximityMonitor.bearingDegrees(
+              _simStart!.latitude,
+              _simStart!.longitude,
+              latLng.latitude,
+              latLng.longitude,
+            );
+          }
+          _tapAction = _MapTapAction.setDestination;
+        });
+        break;
+      case _MapTapAction.moveSimVehicle:
+        final prev = _simVehicle;
+        final heading = prev != null
+            ? HazardProximityMonitor.bearingDegrees(
+                prev.latitude,
+                prev.longitude,
+                latLng.latitude,
+                latLng.longitude,
+              )
+            : null;
+        setState(() {
+          _simVehicle = latLng;
+          _simHeadingDeg = heading;
+        });
+        _checkProximity(latLng, heading);
+        break;
+      case _MapTapAction.setDestination:
+        break;
+    }
+  }
+
+  Future<void> _openAddDemoHazard(LatLng initialLocation) async {
+    final rm = context.read<RiskManager>();
+    final draft = await showAddDemoHazardDialog(
+      context,
+      initialLocation: initialLocation,
+      cloudConfigured: rm.cloudSyncService.isConfigured,
+    );
+    if (draft == null || !mounted) return;
+
+    await rm.hazardStore.insertDemoHazard(
+      hazardClass: draft.hazardClass,
+      lat: draft.location.latitude,
+      lon: draft.location.longitude,
+      severity: draft.severity,
+      confidence: draft.confidence,
+      description: draft.description,
+      reporterId: rm.cloudSyncService.reporterId,
+      source: draft.shareToDemoFeed ? 'demo' : 'demo',
+      syncStatus: draft.shareToDemoFeed ? SyncStatus.pending : SyncStatus.localOnly,
+    );
+
+    if (draft.shareToDemoFeed && rm.cloudSyncService.isConfigured) {
+      await rm.cloudSyncService.syncPendingDemoHazards();
+    }
+
+    await _refreshStoreData();
+    if (!mounted) return;
+    setState(() {
+      _showDemo = true;
+      _tapAction = _MapTapAction.setDestination;
+    });
+    _mapController.move(draft.location, 16.5);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'Saved simulated ${draft.hazardClass.displayName} (DEMO)'
+          '${draft.shareToDemoFeed ? ' • queued for isolated demo feed' : ''}.',
+        ),
+      ),
+    );
+  }
+
+  Future<void> _confirmClearDemoHazards() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF141820),
+        title: const Text('Clear Demo Hazards?', style: TextStyle(color: Colors.white)),
+        content: const Text(
+          'Deletes ONLY simulated DEMO hazards. Real physical and community records are preserved.',
+          style: TextStyle(color: Colors.white70),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Cancel')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Clear Demo'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    final deleted = await context.read<RiskManager>().hazardStore.clearDemoHazards();
+    _stopSim();
+    _proximityMonitor.reset();
+    if (!mounted) return;
+    setState(() => _activeProximityAlert = null);
+    await _refreshStoreData();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Cleared $deleted simulated demo hazard(s).')),
+    );
+  }
+
+  void _toggleSimPlay() {
+    if (_simPlaying) {
+      _stopSim();
+      return;
+    }
+    if (_simStart == null || _simEnd == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Set both Sim Start and Sim Destination first.')),
+      );
+      return;
+    }
+    if (_simProgress >= 1.0) {
+      _simProgress = 0.0;
+      _proximityMonitor.reset();
+    }
+    setState(() => _simPlaying = true);
+    _simTimer = Timer.periodic(const Duration(milliseconds: 500), (_) {
+      if (!mounted) {
+        _stopSim();
+        return;
+      }
+      _stepSim(0.05);
+    });
+  }
+
+  void _stepSim(double delta) {
+    if (_simStart == null || _simEnd == null) return;
+    final nextP = (_simProgress + delta).clamp(0.0, 1.0);
+    final pos = LatLng(
+      _simStart!.latitude + (_simEnd!.latitude - _simStart!.latitude) * nextP,
+      _simStart!.longitude + (_simEnd!.longitude - _simStart!.longitude) * nextP,
+    );
+    final heading = HazardProximityMonitor.bearingDegrees(
+      _simStart!.latitude,
+      _simStart!.longitude,
+      _simEnd!.latitude,
+      _simEnd!.longitude,
+    );
+    setState(() {
+      _simProgress = nextP;
+      _simVehicle = pos;
+      _simHeadingDeg = heading;
+    });
+    _mapController.move(pos, _mapController.camera.zoom);
+    _checkProximity(pos, heading);
+    if (nextP >= 1.0) {
+      _stopSim();
+    }
+  }
+
+  void _stopSim() {
+    _simTimer?.cancel();
+    _simTimer = null;
+    if (mounted && _simPlaying) {
+      setState(() => _simPlaying = false);
+    } else {
+      _simPlaying = false;
+    }
+  }
+
+  void _checkProximity(LatLng vehiclePos, double? headingDeg) {
+    final res = _proximityMonitor.evaluate(
+      vehicleLat: vehiclePos.latitude,
+      vehicleLon: vehiclePos.longitude,
+      headingDegrees: headingDeg,
+      hazards: _visibleHazards,
+    );
+    if (!mounted) return;
+    setState(() => _activeProximityAlert = res.nearest);
+    if (res.alertToAnnounce != null) {
+      final rm = context.read<RiskManager>();
+      rm.riskAlertService.announce(
+        res.alertToAnnounce!.toRiskAssessment(),
+        enabled: rm.voiceAlertsEnabled,
+      );
     }
   }
 
@@ -196,7 +524,6 @@ class _RoadMapScreenState extends State<RoadMapScreen> {
       final carlaActive = context.read<CarlaDemoService>().isCarlaActive;
       List<RouteOption>? overrideRoutes;
       if (forceCarlaTopology || carlaActive) {
-        // Real topological alternatives anchored to the active CARLA vehicle pose
         final midLat = (anchor.latitude + dest.latitude) / 2;
         final midLon = (anchor.longitude + dest.longitude) / 2;
         overrideRoutes = [
@@ -206,11 +533,7 @@ class _RoadMapScreenState extends State<RoadMapScreen> {
             distanceKm: 1.4,
             estimatedDurationMinutes: 3.0,
             isCarlaTopology: true,
-            geometry: [
-              anchor,
-              LatLng(midLat, midLon),
-              dest,
-            ],
+            geometry: [anchor, LatLng(midLat, midLon), dest],
           ),
           RouteOption(
             routeId: 'carla_north_bypass',
@@ -218,11 +541,7 @@ class _RoadMapScreenState extends State<RoadMapScreen> {
             distanceKm: 1.75,
             estimatedDurationMinutes: 3.6,
             isCarlaTopology: true,
-            geometry: [
-              anchor,
-              LatLng(midLat + 0.0028, midLon - 0.0012),
-              dest,
-            ],
+            geometry: [anchor, LatLng(midLat + 0.0028, midLon - 0.0012), dest],
           ),
           RouteOption(
             routeId: 'carla_south_loop',
@@ -230,19 +549,17 @@ class _RoadMapScreenState extends State<RoadMapScreen> {
             distanceKm: 1.9,
             estimatedDurationMinutes: 4.1,
             isCarlaTopology: true,
-            geometry: [
-              anchor,
-              LatLng(midLat - 0.0030, midLon + 0.0015),
-              dest,
-            ],
+            geometry: [anchor, LatLng(midLat - 0.0030, midLon + 0.0015), dest],
           ),
         ];
       }
 
+      // Strictly exclude simulated demo hazards from real route safety scoring.
+      final realHazards = _hazards.where((h) => h.origin != HazardOrigin.demo).toList();
       final result = await _routeService.recommendRoutes(
         origin: anchor,
         destination: dest,
-        hazards: _hazards,
+        hazards: realHazards,
         observedCoverage: _coverage,
         overrideRoutes: overrideRoutes,
       );
@@ -256,60 +573,176 @@ class _RoadMapScreenState extends State<RoadMapScreen> {
     }
   }
 
+  String _tapHintText() => switch (_tapAction) {
+        _MapTapAction.addDemoHazard => 'Tap the map where you want to place a DEMO hazard.',
+        _MapTapAction.setSimStart => 'Tap the map to place the simulated vehicle START point.',
+        _MapTapAction.setSimEnd => 'Tap the map to place the simulated DESTINATION point.',
+        _MapTapAction.moveSimVehicle => 'Tap anywhere on the map to move the simulated vehicle.',
+        _MapTapAction.setDestination => '',
+      };
+
   @override
   Widget build(BuildContext context) {
     final hasFix = _hasValidCoordinate(context);
     final center = _currentAnchor(context);
     final now = DateTime.now();
+    final counts = _originCounts;
+    final visible = _visibleHazards;
 
     return Column(
       children: [
         // Top Map Controls
         Container(
           color: const Color(0xFF141820),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
           child: SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             child: Row(
               children: [
                 _actionChip(
                   icon: Icons.refresh,
-                  label: _isLoadingData ? 'Loading...' : 'Refresh (${_hazards.length})',
+                  label: _isLoadingData ? 'Loading...' : 'Refresh (${visible.length})',
                   onTap: _refreshStoreData,
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: 6),
+                _actionChip(
+                  icon: Icons.cloud_sync,
+                  label: _isSyncing ? 'Syncing...' : 'Sync',
+                  active: context.read<RiskManager>().cloudSyncService.isConfigured,
+                  onTap: _syncCommunity,
+                ),
+                const SizedBox(width: 6),
                 _actionChip(
                   icon: Icons.layers,
-                  label: _showHeatmap ? 'Heatmap: ON' : 'Heatmap: OFF',
+                  label: _showHeatmap ? 'Heatmap' : 'No Heat',
                   active: _showHeatmap,
                   onTap: () => setState(() => _showHeatmap = !_showHeatmap),
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: 6),
                 _actionChip(
                   icon: Icons.map_outlined,
-                  label: _showOsmTiles ? 'OSM Map' : 'Offline Grid',
+                  label: _showOsmTiles ? 'OSM' : 'Grid',
                   active: _showOsmTiles,
                   onTap: () => setState(() => _showOsmTiles = !_showOsmTiles),
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: 6),
                 _actionChip(
                   icon: Icons.alt_route,
                   label: _isLoadingRoutes ? 'Routing...' : 'Compare Routes',
                   active: _routeResult != null,
                   onTap: () => _findSafeRoutes(),
                 ),
+                const SizedBox(width: 6),
+                _actionChip(
+                  icon: Icons.filter_list,
+                  label: 'Filter',
+                  active: _showClassFilters,
+                  onTap: () => setState(() => _showClassFilters = !_showClassFilters),
+                ),
+                const SizedBox(width: 6),
+                _actionChip(
+                  icon: Icons.science,
+                  label: _demoMode ? 'Demo ON' : 'Demo Mode',
+                  active: _demoMode,
+                  accent: Colors.purpleAccent,
+                  onTap: () => setState(() {
+                    _demoMode = !_demoMode;
+                    if (!_demoMode) {
+                      _stopSim();
+                      _tapAction = _MapTapAction.setDestination;
+                    }
+                  }),
+                ),
               ],
             ),
           ),
         ),
 
-        if (!hasFix)
+        // Compact Origin Filter Row
+        Container(
+          color: const Color(0xFF10141C),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                _originFilterChip(
+                  label: 'Physical (${counts[HazardOrigin.physical]})',
+                  color: Colors.amberAccent,
+                  selected: _showPhysical,
+                  onTap: () => setState(() => _showPhysical = !_showPhysical),
+                ),
+                const SizedBox(width: 6),
+                _originFilterChip(
+                  label: 'Community (${counts[HazardOrigin.community]})',
+                  color: Colors.lightBlueAccent,
+                  selected: _showCommunity,
+                  onTap: () => setState(() => _showCommunity = !_showCommunity),
+                ),
+                const SizedBox(width: 6),
+                _originFilterChip(
+                  label: 'Demo (${counts[HazardOrigin.demo]})',
+                  color: Colors.purpleAccent,
+                  selected: _showDemo,
+                  onTap: () => setState(() => _showDemo = !_showDemo),
+                ),
+              ],
+            ),
+          ),
+        ),
+
+        // Optional Hazard-Class Filter Row
+        if (_showClassFilters)
+          Container(
+            color: const Color(0xFF10141C),
+            padding: const EdgeInsets.fromLTRB(10, 0, 10, 6),
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: RoadHazardClass.values.map((cls) {
+                  final active = _enabledClasses.contains(cls);
+                  final color = RoadHazardOverlayPainter.colorForHazardClass(cls);
+                  return Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: _originFilterChip(
+                      label: cls.displayName,
+                      color: color,
+                      selected: active,
+                      onTap: () => setState(() {
+                        if (active) {
+                          _enabledClasses.remove(cls);
+                        } else {
+                          _enabledClasses.add(cls);
+                        }
+                      }),
+                    ),
+                  );
+                }).toList(),
+              ),
+            ),
+          ),
+
+        // Dedicated Demo Mode Control Bar
+        if (_demoMode) _buildDemoControlBar(center),
+
+        if (_demoMode && _tapHintText().isNotEmpty)
+          Container(
+            width: double.infinity,
+            color: Colors.purpleAccent.withValues(alpha: 0.16),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+            child: Text(
+              _tapHintText(),
+              style: const TextStyle(color: Colors.purpleAccent, fontSize: 12, fontWeight: FontWeight.w600),
+            ),
+          ),
+
+        if (!hasFix && !_demoMode)
           Container(
             width: double.infinity,
             color: Colors.orangeAccent.withValues(alpha: 0.14),
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
             child: const Text(
-              'No live GPS or CARLA coordinates yet — tap map to set origin/destination or observe hazards.',
+              'No live GPS or CARLA coordinates yet — tap My Location, enable Demo Mode, or tap map.',
               style: TextStyle(color: Colors.orangeAccent, fontSize: 12),
             ),
           ),
@@ -323,12 +756,7 @@ class _RoadMapScreenState extends State<RoadMapScreen> {
                 options: MapOptions(
                   initialCenter: hasFix ? center : const LatLng(12.9716, 77.5946),
                   initialZoom: 15.0,
-                  onTap: (_, latLng) {
-                    setState(() {
-                      _destination = latLng;
-                      _selectedHazard = null;
-                    });
-                  },
+                  onTap: (_, latLng) => _handleMapTap(latLng),
                 ),
                 children: [
                   if (_showOsmTiles)
@@ -336,7 +764,7 @@ class _RoadMapScreenState extends State<RoadMapScreen> {
                       urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
                       userAgentPackageName: 'com.contextdrive.app',
                     ),
-                  // Observed coverage breadcrumbs (surveyed vs un-surveyed clarity)
+                  // Observed coverage breadcrumbs
                   if (_coverage.isNotEmpty)
                     CircleLayer(
                       circles: _coverage
@@ -353,11 +781,11 @@ class _RoadMapScreenState extends State<RoadMapScreen> {
                           )
                           .toList(),
                     ),
-                  // RoadGuard Heatmap circles
-                  if (_showHeatmap && _hazards.isNotEmpty)
+                  // Severity & freshness heatmap
+                  if (_showHeatmap && visible.isNotEmpty)
                     CircleLayer(
-                      circles: _hazards.map((h) {
-                        final c = RoadHazardOverlayPainter.colorForHazardClass(h.hazardClass);
+                      circles: visible.map((h) {
+                        final c = _markerColorForHazard(h);
                         final fresh = h.freshnessWeight(now);
                         return CircleMarker(
                           point: LatLng(h.estimatedHazardLat, h.estimatedHazardLon),
@@ -369,7 +797,18 @@ class _RoadMapScreenState extends State<RoadMapScreen> {
                         );
                       }).toList(),
                     ),
-                  // Route Polylines
+                  // Simulated Drive Path Polyline
+                  if (_simStart != null && _simEnd != null)
+                    PolylineLayer(
+                      polylines: [
+                        Polyline(
+                          points: [_simStart!, _simEnd!],
+                          color: Colors.purpleAccent,
+                          strokeWidth: 4.0,
+                        ),
+                      ],
+                    ),
+                  // Route Comparison Polylines
                   if (_routeResult != null && _routeResult!.routes.isNotEmpty)
                     PolylineLayer(
                       polylines: _routeResult!.routes.map((er) {
@@ -385,7 +824,7 @@ class _RoadMapScreenState extends State<RoadMapScreen> {
                         );
                       }).toList(),
                     ),
-                  // Accuracy halo around current user location when known
+                  // Accuracy halo around current user location
                   if (hasFix &&
                       _currentUserAccuracyMeters != null &&
                       _currentUserAccuracyMeters! > 0)
@@ -401,7 +840,7 @@ class _RoadMapScreenState extends State<RoadMapScreen> {
                         ),
                       ],
                     ),
-                  // Hazard & Vehicle Markers
+                  // Markers
                   MarkerLayer(
                     markers: [
                       if (hasFix)
@@ -433,35 +872,84 @@ class _RoadMapScreenState extends State<RoadMapScreen> {
                             size: 28,
                           ),
                         ),
-                      ..._hazards.map((h) {
-                        final c = RoadHazardOverlayPainter.colorForHazardClass(h.hazardClass);
-                        return Marker(
-                          point: LatLng(h.estimatedHazardLat, h.estimatedHazardLon),
+                      if (_simEnd != null)
+                        Marker(
+                          point: _simEnd!,
                           width: 30,
                           height: 30,
-                          child: GestureDetector(
-                            onTap: () => setState(() => _selectedHazard = h),
-                            child: Container(
-                              decoration: BoxDecoration(
-                                color: Colors.black87,
-                                shape: BoxShape.circle,
-                                border: Border.all(color: c, width: 2),
-                              ),
-                              child: Icon(
-                                h.hazardClass == RoadHazardClass.speedBreaker
-                                    ? Icons.speed
-                                    : Icons.warning_rounded,
-                                color: c,
-                                size: 15,
-                              ),
+                          child: const Icon(
+                            Icons.sports_score,
+                            color: Colors.purpleAccent,
+                            size: 26,
+                          ),
+                        ),
+                      if (_simVehicle != null)
+                        Marker(
+                          point: _simVehicle!,
+                          width: 42,
+                          height: 42,
+                          child: Container(
+                            decoration: BoxDecoration(
+                              color: Colors.purpleAccent.withValues(alpha: 0.90),
+                              shape: BoxShape.circle,
+                              border: Border.all(color: Colors.white, width: 2),
+                            ),
+                            child: const Icon(
+                              Icons.directions_car,
+                              color: Colors.black,
+                              size: 22,
                             ),
                           ),
-                        );
-                      }),
+                        ),
+                      ...visible.map((h) => _buildHazardMarker(h)),
                     ],
                   ),
                 ],
               ),
+
+              // Proximity Early Warning Banner (Simulated Driver or Live Proximity)
+              if (_activeProximityAlert != null)
+                Positioned(
+                  left: 12,
+                  right: 64,
+                  top: 12,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: _activeProximityAlert!.isUrgent
+                          ? Colors.redAccent.withValues(alpha: 0.92)
+                          : Colors.orangeAccent.withValues(alpha: 0.92),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: Colors.white70),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.warning_amber_rounded, color: Colors.black, size: 22),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                _activeProximityAlert!.title,
+                                style: const TextStyle(
+                                  color: Colors.black,
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 12.5,
+                                ),
+                              ),
+                              Text(
+                                _activeProximityAlert!.message,
+                                style: const TextStyle(color: Colors.black87, fontSize: 11.5),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
 
               // Go to Current Location Floating Button
               Positioned(
@@ -494,6 +982,29 @@ class _RoadMapScreenState extends State<RoadMapScreen> {
                 ),
               ),
 
+              // Empty state pill when no visible hazards
+              if (visible.isEmpty && _selectedHazard == null && _routeResult == null)
+                Positioned(
+                  left: 16,
+                  right: 16,
+                  bottom: 14,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: const Color(0xDD141820),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: Colors.white24),
+                    ),
+                    child: Text(
+                      _hazards.isEmpty
+                          ? 'No hazards saved yet. Drive with GPS, tap Sync, or enable Demo Mode to place a simulated hazard.'
+                          : 'All saved hazards are hidden by current filters.',
+                      style: const TextStyle(color: Colors.white70, fontSize: 11.5),
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
+                ),
+
               // Hazard Details Sheet
               if (_selectedHazard != null)
                 Positioned(
@@ -518,8 +1029,204 @@ class _RoadMapScreenState extends State<RoadMapScreen> {
     );
   }
 
+  Widget _buildDemoControlBar(LatLng center) {
+    final rm = context.read<RiskManager>();
+    return Container(
+      color: const Color(0xFF1D1628),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: [
+            _actionChip(
+              icon: Icons.add_location_alt,
+              label: 'Tap Add Hazard',
+              active: _tapAction == _MapTapAction.addDemoHazard,
+              accent: Colors.purpleAccent,
+              onTap: () => setState(() => _tapAction = _MapTapAction.addDemoHazard),
+            ),
+            const SizedBox(width: 6),
+            _actionChip(
+              icon: Icons.edit_location_alt,
+              label: 'Coords',
+              accent: Colors.purpleAccent,
+              onTap: () => _openAddDemoHazard(_simVehicle ?? center),
+            ),
+            const SizedBox(width: 6),
+            _actionChip(
+              icon: Icons.trip_origin,
+              label: 'Sim Start',
+              active: _tapAction == _MapTapAction.setSimStart,
+              accent: Colors.purpleAccent,
+              onTap: () => setState(() => _tapAction = _MapTapAction.setSimStart),
+            ),
+            const SizedBox(width: 6),
+            _actionChip(
+              icon: Icons.flag,
+              label: 'Sim Dest',
+              active: _tapAction == _MapTapAction.setSimEnd,
+              accent: Colors.purpleAccent,
+              onTap: () => setState(() => _tapAction = _MapTapAction.setSimEnd),
+            ),
+            const SizedBox(width: 6),
+            _actionChip(
+              icon: Icons.open_with,
+              label: 'Move Sim',
+              active: _tapAction == _MapTapAction.moveSimVehicle,
+              accent: Colors.purpleAccent,
+              onTap: () => setState(() => _tapAction = _MapTapAction.moveSimVehicle),
+            ),
+            const SizedBox(width: 6),
+            _actionChip(
+              icon: _simPlaying ? Icons.pause : Icons.play_arrow,
+              label: _simPlaying ? 'Pause' : 'Play Sim',
+              active: _simPlaying,
+              accent: Colors.greenAccent,
+              onTap: _toggleSimPlay,
+            ),
+            const SizedBox(width: 6),
+            _actionChip(
+              icon: Icons.skip_next,
+              label: 'Step',
+              accent: Colors.greenAccent,
+              onTap: () => _stepSim(0.12),
+            ),
+            const SizedBox(width: 6),
+            _actionChip(
+              icon: Icons.share,
+              label: 'Demo JSON',
+              accent: Colors.cyanAccent,
+              onTap: () async {
+                await showDemoShareJsonDialog(
+                  context,
+                  exportJson: rm.hazardStore.exportDemoHazardsAsJson,
+                  importJson: (raw) async {
+                    final n = await rm.hazardStore.importSharedDemoHazardsFromJson(raw);
+                    await _refreshStoreData();
+                    return n;
+                  },
+                );
+              },
+            ),
+            const SizedBox(width: 6),
+            _actionChip(
+              icon: Icons.delete_sweep,
+              label: 'Clear Demo',
+              accent: Colors.redAccent,
+              onTap: _confirmClearDemoHazards,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Color _markerColorForHazard(HazardRecord h) => switch (h.origin) {
+        HazardOrigin.demo => Colors.purpleAccent,
+        HazardOrigin.community => Colors.lightBlueAccent,
+        HazardOrigin.physical => RoadHazardOverlayPainter.colorForHazardClass(h.hazardClass),
+      };
+
+  Marker _buildHazardMarker(HazardRecord h) {
+    final baseColor = _markerColorForHazard(h);
+    if (h.origin == HazardOrigin.demo) {
+      return Marker(
+        point: LatLng(h.estimatedHazardLat, h.estimatedHazardLon),
+        width: 58,
+        height: 44,
+        child: GestureDetector(
+          onTap: () => setState(() => _selectedHazard = h),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                decoration: BoxDecoration(
+                  color: Colors.purpleAccent,
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: const Text(
+                  'DEMO',
+                  style: TextStyle(color: Colors.black, fontSize: 8.5, fontWeight: FontWeight.bold),
+                ),
+              ),
+              Container(
+                width: 26,
+                height: 26,
+                decoration: BoxDecoration(
+                  color: const Color(0xFF1D1628),
+                  shape: BoxShape.circle,
+                  border: Border.all(color: Colors.purpleAccent, width: 2),
+                ),
+                child: Icon(
+                  h.hazardClass == RoadHazardClass.speedBreaker
+                      ? Icons.speed
+                      : Icons.warning_rounded,
+                  color: Colors.purpleAccent,
+                  size: 14,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final isCommunity = h.origin == HazardOrigin.community;
+    return Marker(
+      point: LatLng(h.estimatedHazardLat, h.estimatedHazardLon),
+      width: 34,
+      height: 34,
+      child: GestureDetector(
+        onTap: () => setState(() => _selectedHazard = h),
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            Container(
+              width: 30,
+              height: 30,
+              decoration: BoxDecoration(
+                color: Colors.black87,
+                shape: BoxShape.circle,
+                border: Border.all(color: baseColor, width: isCommunity ? 2.4 : 2.0),
+              ),
+              child: Icon(
+                h.hazardClass == RoadHazardClass.speedBreaker
+                    ? Icons.speed
+                    : Icons.warning_rounded,
+                color: baseColor,
+                size: 15,
+              ),
+            ),
+            if (isCommunity)
+              const Positioned(
+                right: 0,
+                bottom: 0,
+                child: CircleAvatar(
+                  radius: 6.5,
+                  backgroundColor: Colors.lightBlueAccent,
+                  child: Icon(Icons.groups, size: 8, color: Colors.black),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildSelectedHazardCard(HazardRecord h, DateTime now) {
-    final c = RoadHazardOverlayPainter.colorForHazardClass(h.hazardClass);
+    final c = _markerColorForHazard(h);
+    final verif = h.verificationStatus(now);
+    final originLabel = switch (h.origin) {
+      HazardOrigin.demo => 'SIMULATED DEMO',
+      HazardOrigin.community => 'COMMUNITY REPORT',
+      HazardOrigin.physical => 'PHYSICAL (${h.source.toUpperCase()})',
+    };
+    final ts = h.lastConfirmedAt.toLocal();
+    final timeStr =
+        '${ts.year}-${ts.month.toString().padLeft(2, '0')}-${ts.day.toString().padLeft(2, '0')} '
+        '${ts.hour.toString().padLeft(2, '0')}:${ts.minute.toString().padLeft(2, '0')}';
+
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
@@ -533,12 +1240,32 @@ class _RoadMapScreenState extends State<RoadMapScreen> {
         children: [
           Row(
             children: [
-              Icon(Icons.report_problem, color: c, size: 18),
+              Icon(
+                h.origin == HazardOrigin.demo
+                    ? Icons.science
+                    : (h.origin == HazardOrigin.community
+                        ? Icons.groups
+                        : Icons.report_problem),
+                color: c,
+                size: 18,
+              ),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  '${h.hazardClass.displayName} (${h.source.toUpperCase()})',
-                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                  h.hazardClass.displayName,
+                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14),
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: c.withValues(alpha: 0.2),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: c),
+                ),
+                child: Text(
+                  originLabel,
+                  style: TextStyle(color: c, fontSize: 9.5, fontWeight: FontWeight.bold),
                 ),
               ),
               IconButton(
@@ -548,17 +1275,38 @@ class _RoadMapScreenState extends State<RoadMapScreen> {
             ],
           ),
           Text(
-            'Confidence: ${(h.confidence * 100).round()}% • Severity: ${h.severity}/25 • '
-            'Seen: ${h.repeatCount}x • Freshness: ${h.freshnessState(now).name}',
-            style: const TextStyle(color: Colors.white70, fontSize: 12),
+            'Status: ${verif.name.toUpperCase()} • Severity: ${DemoSeverityPreset.labelForScore(h.severity)} (${h.severity}/25) • '
+            'Confidence: ${(h.confidence * 100).round()}%',
+            style: const TextStyle(color: Colors.white70, fontSize: 11.5),
           ),
-          const SizedBox(height: 4),
+          const SizedBox(height: 3),
           Text(
-            'Est. Pos: ${h.estimatedHazardLat.toStringAsFixed(5)}, ${h.estimatedHazardLon.toStringAsFixed(5)} '
+            'Reports: ${h.reportCount} independent (${h.repeatCount}x seen) • '
+            'Freshness: ${h.freshnessState(now).name} • Reported: $timeStr',
+            style: const TextStyle(color: Colors.white60, fontSize: 11),
+          ),
+          const SizedBox(height: 3),
+          Text(
+            'Coords: ${h.estimatedHazardLat.toStringAsFixed(5)}, ${h.estimatedHazardLon.toStringAsFixed(5)} '
             '(±${h.locationAccuracyMeters.toStringAsFixed(0)}m) • '
             'Bump Corroborated: ${h.sensorCorroborated ? "YES" : "No"}',
-            style: const TextStyle(color: Colors.white54, fontSize: 11.5),
+            style: const TextStyle(color: Colors.white54, fontSize: 11),
           ),
+          if (h.description != null && h.description!.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Text(
+              'Note: ${h.description}',
+              style: const TextStyle(color: Colors.white70, fontSize: 11.5, fontStyle: FontStyle.italic),
+            ),
+          ],
+          if (h.origin == HazardOrigin.demo)
+            const Padding(
+              padding: EdgeInsets.only(top: 4),
+              child: Text(
+                'Simulated entry — excluded from real physical statistics & route scores.',
+                style: TextStyle(color: Colors.purpleAccent, fontSize: 10.5),
+              ),
+            ),
         ],
       ),
     );
@@ -653,34 +1401,58 @@ class _RoadMapScreenState extends State<RoadMapScreen> {
     required String label,
     required VoidCallback onTap,
     bool active = false,
+    Color accent = Colors.cyanAccent,
   }) {
     return GestureDetector(
       onTap: onTap,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         decoration: BoxDecoration(
-          color: active
-              ? Colors.cyanAccent.withValues(alpha: 0.16)
-              : Colors.white.withValues(alpha: 0.06),
+          color: active ? accent.withValues(alpha: 0.16) : Colors.white.withValues(alpha: 0.06),
           borderRadius: BorderRadius.circular(20),
-          border: Border.all(
-            color: active ? Colors.cyanAccent : Colors.white24,
-          ),
+          border: Border.all(color: active ? accent : Colors.white24),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 15, color: active ? Colors.cyanAccent : Colors.white70),
+            Icon(icon, size: 15, color: active ? accent : Colors.white70),
             const SizedBox(width: 5),
             Text(
               label,
               style: TextStyle(
-                color: active ? Colors.cyanAccent : Colors.white,
-                fontSize: 12,
+                color: active ? accent : Colors.white,
+                fontSize: 11.5,
                 fontWeight: FontWeight.w500,
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+
+  Widget _originFilterChip({
+    required String label,
+    required Color color,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        decoration: BoxDecoration(
+          color: selected ? color.withValues(alpha: 0.18) : Colors.transparent,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: selected ? color : Colors.white24),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            color: selected ? color : Colors.white38,
+            fontSize: 10.5,
+            fontWeight: FontWeight.w600,
+          ),
         ),
       ),
     );
