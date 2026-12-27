@@ -86,6 +86,14 @@ class PlaybackStreamWorker(QThread):
         self._tel_is_night = False
         self._tel_visibility = "clear"
 
+        # Optional video-synchronized Map Demo configuration
+        self._map_sync_enabled = False
+        self._map_sync_speed_kmh = 36.0
+        self._map_sync_start_lat: float | None = 12.9716
+        self._map_sync_start_lon: float | None = 77.5946
+        self._map_sync_dest_lat: float | None = None
+        self._map_sync_dest_lon: float | None = None
+
         self._last_encoded_res = f"{self._target_width}x{self._target_height}"
 
     # ── Thread-safe UI Command Methods ──
@@ -151,6 +159,24 @@ class PlaybackStreamWorker(QThread):
             self._tel_is_night = bool(simulated_is_night)
             self._tel_visibility = simulated_visibility
 
+    def update_map_sync_settings(
+        self,
+        *,
+        enabled: bool,
+        speed_kmh: float,
+        start_lat: float | None,
+        start_lon: float | None,
+        dest_lat: float | None = None,
+        dest_lon: float | None = None,
+    ) -> None:
+        with self._settings_lock:
+            self._map_sync_enabled = bool(enabled)
+            self._map_sync_speed_kmh = max(1.0, min(140.0, float(speed_kmh)))
+            self._map_sync_start_lat = start_lat
+            self._map_sync_start_lon = start_lon
+            self._map_sync_dest_lat = dest_lat
+            self._map_sync_dest_lon = dest_lon
+
     def shutdown(self) -> None:
         self._stop_requested.set()
         self._cmd_queue.put(("shutdown", None))
@@ -182,6 +208,12 @@ class PlaybackStreamWorker(QThread):
                     tel_rain = self._tel_is_raining
                     tel_night = self._tel_is_night
                     tel_vis = self._tel_visibility
+                    ms_enabled = self._map_sync_enabled
+                    ms_speed = self._map_sync_speed_kmh
+                    ms_slat = self._map_sync_start_lat
+                    ms_slon = self._map_sync_start_lon
+                    ms_dlat = self._map_sync_dest_lat
+                    ms_dlon = self._map_sync_dest_lon
 
                 interval = 1.0 / max(1.0, target_fps)
                 now = time.monotonic()
@@ -213,6 +245,13 @@ class PlaybackStreamWorker(QThread):
                                         simulation_frame=step.frame_index,
                                         width=enc_w,
                                         height=enc_h,
+                                        map_sync_enabled=ms_enabled,
+                                        playback_state=self._controller.state.value,
+                                        simulated_speed_kmh=ms_speed,
+                                        sim_start_lat=ms_slat,
+                                        sim_start_lon=ms_slon,
+                                        sim_dest_lat=ms_dlat,
+                                        sim_dest_lon=ms_dlon,
                                     ),
                                     jpeg_bytes,
                                 )

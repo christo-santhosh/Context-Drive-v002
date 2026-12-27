@@ -380,3 +380,82 @@ class OptionalTelemetryPanel(QWidget):
 
         self.btn_load_csv.clicked.connect(self.load_csv_requested)
         self.btn_clear_csv.clicked.connect(self.clear_csv_requested)
+
+
+class MapSyncPanel(QWidget):
+    """Controls for video-synchronized simulated GPS sent over CDVF metadata."""
+
+    settings_changed = Signal()
+    play_sync_requested = Signal()
+    pause_sync_requested = Signal()
+    restart_sync_requested = Signal()
+
+    def __init__(self) -> None:
+        super().__init__()
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(6, 6, 6, 6)
+        layout.setSpacing(6)
+
+        self.chk_enable = QCheckBox("Enable Map Synchronization (DEMO-only simulated GPS)")
+        self.chk_enable.setStyleSheet("color: #79F2D0; font-weight: 600;")
+        layout.addWidget(self.chk_enable)
+
+        form = QFormLayout()
+        form.setSpacing(5)
+
+        start_row = QHBoxLayout()
+        self.txt_start_lat = QLineEdit("12.971600")
+        self.txt_start_lon = QLineEdit("77.594600")
+        start_row.addWidget(QLabel("Lat:"))
+        start_row.addWidget(self.txt_start_lat)
+        start_row.addWidget(QLabel("Lon:"))
+        start_row.addWidget(self.txt_start_lon)
+        form.addRow("Start Pos:", start_row)
+
+        dest_row = QHBoxLayout()
+        self.txt_dest_lat = QLineEdit("")
+        self.txt_dest_lat.setPlaceholderText("optional")
+        self.txt_dest_lon = QLineEdit("")
+        self.txt_dest_lon.setPlaceholderText("optional")
+        dest_row.addWidget(QLabel("Lat:"))
+        dest_row.addWidget(self.txt_dest_lat)
+        dest_row.addWidget(QLabel("Lon:"))
+        dest_row.addWidget(self.txt_dest_lon)
+        form.addRow("Dest Pos:", dest_row)
+
+        self.spn_speed_kmh = QDoubleSpinBox()
+        self.spn_speed_kmh.setRange(1.0, 140.0)
+        self.spn_speed_kmh.setValue(36.0)
+        self.spn_speed_kmh.setSuffix(" km/h")
+        form.addRow("Sim Speed:", self.spn_speed_kmh)
+        layout.addLayout(form)
+
+        btn_row = QHBoxLayout()
+        self.btn_play_sync = QPushButton("Start Synced Play")
+        self.btn_pause_sync = QPushButton("Pause")
+        self.btn_restart_sync = QPushButton("Restart")
+        btn_row.addWidget(self.btn_play_sync)
+        btn_row.addWidget(self.btn_pause_sync)
+        btn_row.addWidget(self.btn_restart_sync)
+        layout.addLayout(btn_row)
+
+        self.lbl_sim_pos = QLabel("Simulated Position: 12.97160, 77.59460 (t=0.0s)")
+        self.lbl_sim_pos.setStyleSheet("color: #C9D1D9; font-family: Consolas, monospace; font-size: 11px;")
+        layout.addWidget(self.lbl_sim_pos)
+
+        note = QLabel(
+            "All auto-created road hazards & proximity warnings run on-device in "
+            "ContextDrive's Road Map tab (DEMO / SIMULATED only; never uploaded to physical feed)."
+        )
+        note.setWordWrap(True)
+        note.setStyleSheet("color: #8B949E; font-size: 10.5px;")
+        layout.addWidget(note)
+        layout.addStretch()
+
+        self.chk_enable.stateChanged.connect(lambda *_: self.settings_changed.emit())
+        self.spn_speed_kmh.valueChanged.connect(lambda *_: self.settings_changed.emit())
+        for w in (self.txt_start_lat, self.txt_start_lon, self.txt_dest_lat, self.txt_dest_lon):
+            w.editingFinished.connect(self.settings_changed.emit)
+        self.btn_play_sync.clicked.connect(self.play_sync_requested)
+        self.btn_pause_sync.clicked.connect(self.pause_sync_requested)
+        self.btn_restart_sync.clicked.connect(self.restart_sync_requested)

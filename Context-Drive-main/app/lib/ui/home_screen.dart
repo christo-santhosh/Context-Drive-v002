@@ -387,6 +387,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           delegate: results['accelerator']?.toString(),
           now: evalNow,
         );
+        riskManager.demoReplaySync.onVideoFrame(frame);
         riskManager.updateDetections(
           mapped,
           frameMeta: frameMeta,

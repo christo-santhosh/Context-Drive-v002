@@ -89,6 +89,30 @@ class TestCdvfProtocol(unittest.TestCase):
         self.assertEqual((wk, hk), (480, 270))
         self.assertTrue(jpeg_kept.startswith(b"\xff\xd8"))
 
+    def test_map_sync_optional_metadata_round_trip(self) -> None:
+        meta = CdvfFrameMeta(
+            scenario_run_id="sync_run_1",
+            sequence_number=5,
+            simulation_time=2.5,
+            simulation_frame=30,
+            width=854,
+            height=480,
+            map_sync_enabled=True,
+            playback_state="playing",
+            simulated_speed_kmh=36.0,
+            sim_start_lat=12.9716,
+            sim_start_lon=77.5946,
+            sim_dest_lat=12.9746,
+            sim_dest_lon=77.5946,
+        )
+        pkt = pack_cdvf_packet(meta, b"\xff\xd8\xff\xd9")
+        parsed_meta, _, _ = unpack_cdvf_packet(pkt)
+        self.assertTrue(parsed_meta["mapSyncEnabled"])
+        self.assertEqual(parsed_meta["playbackState"], "playing")
+        self.assertEqual(parsed_meta["simulatedSpeedKmh"], 36.0)
+        self.assertAlmostEqual(parsed_meta["simStartLat"], 12.9716, places=4)
+        self.assertAlmostEqual(parsed_meta["simDestLat"], 12.9746, places=4)
+
 
 if __name__ == "__main__":
     unittest.main()

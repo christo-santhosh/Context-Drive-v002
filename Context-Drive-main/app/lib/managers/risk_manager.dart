@@ -17,7 +17,9 @@ import '../models/tracked_object.dart';
 import '../services/carla_camera_stream_service.dart';
 import '../services/carla_demo_service.dart';
 import '../services/cloud_sync_service.dart';
+import '../services/demo_replay_sync_service.dart';
 import '../services/gps_service.dart';
+import '../services/hazard_proximity_monitor.dart';
 import '../services/hazard_store.dart';
 import '../services/imu_service.dart';
 import '../services/risk_alert_service.dart';
@@ -35,6 +37,9 @@ import 'road_hazard_tracker.dart';
 /// generic debounce on top of frame history and the periodic evaluator.
 abstract final class RiskConfirmationPolicy {
   static Duration delayFor(RiskAssessment assessment) {
+    if (assessment.primaryReason.startsWith('Approaching mapped ')) {
+      return Duration.zero;
+    }
     switch (assessment.primaryReason) {
       case 'Pothole detected':
       case 'Speed Breaker detected':
@@ -83,6 +88,11 @@ class RiskManager extends ChangeNotifier {
         _perceptionCoordinator = perceptionCoordinator ?? PerceptionCoordinator(),
         _overspeedMonitor = overspeedMonitor ?? OverspeedMonitor() {
     _cloudSyncService = cloudSyncService ?? CloudSyncService(_hazardStore);
+    _demoReplaySync = DemoReplaySyncService(
+      hazardStore: _hazardStore,
+      riskAlertService: _riskAlertService,
+      voiceEnabledProvider: () => _voiceAlertsEnabled,
+    );
     _wasCarlaRunning = _carlaDemoService.isRunning;
     _lastStreamRunId = carlaStreamService?.currentRunId;
     _lastStreamGeneration = carlaStreamService?.sourceGeneration ?? 0;
@@ -101,6 +111,7 @@ class RiskManager extends ChangeNotifier {
   final ImuService _imuService;
   final HazardStore _hazardStore;
   late final CloudSyncService _cloudSyncService;
+  late final DemoReplaySyncService _demoReplaySync;
   final AdaptiveInferenceScheduler _scheduler;
   final SpeedLimitService _speedLimitService;
   final PerceptionCoordinator _perceptionCoordinator;
@@ -111,10 +122,25 @@ class RiskManager extends ChangeNotifier {
   final TemporalRiskMemory _tempoMemory = TemporalRiskMemory();
   final RoadHazardTracker _roadHazardTracker = RoadHazardTracker();
   final RoadGuardRiskEngine _roadGuardEngine = RoadGuardRiskEngine();
+  final HazardProximityMonitor _liveProximityMonitor = HazardProximityMonitor(
+    warningRadiusMeters: 120.0,
+    urgentRadiusMeters: 45.0,
+    maxBearingOffsetDegrees: 70.0,
+    repeatCooldown: const Duration(seconds: 25),
+  );
+  List<HazardRecord> _cachedRealMapHazards = const [];
+  bool _realMapHazardsLoaded = false;
+  bool _isLoadingRealMapHazards = false;
+  bool _isAutoSyncingCommunity = false;
+  ProximityHazardAlert? _activeMappedProximityAlert;
+
+  ProximityHazardAlert? get activeMappedProximityAlert =>
+      _activeMappedProximityAlert;
 
   ImuService get imuService => _imuService;
   HazardStore get hazardStore => _hazardStore;
   CloudSyncService get cloudSyncService => _cloudSyncService;
+  DemoReplaySyncService get demoReplaySync => _demoReplaySync;
   RiskAlertService get riskAlertService => _riskAlertService;
   AdaptiveInferenceScheduler get inferenceScheduler => _scheduler;
   PerceptionCoordinator get perceptionCoordinator => _perceptionCoordinator;
@@ -472,6 +498,7 @@ class RiskManager extends ChangeNotifier {
     _evaluationTimer =
         Timer.periodic(const Duration(milliseconds: 500), (_) => _evaluateRisk());
     _runPersistenceTask(_syncSessionSummary);
+    unawaited(refreshCachedRealHazards());
   }
 
   Future<WeatherCondition?> refreshLiveWeather() async {
@@ -502,8 +529,73 @@ class RiskManager extends ChangeNotifier {
     return null;
   }
 
+  /// Reloads non-simulated (`physical` + `community`) hazards from local SQLite
+  /// for real-drive proximity alerts. Strictly excludes `demo` records.
+  Future<void> refreshCachedRealHazards() async {
+    if (_isLoadingRealMapHazards) return;
+    _isLoadingRealMapHazards = true;
+    try {
+      final loaded = await _hazardStore.fetchAllHazards(includeSimulated: false);
+      _cachedRealMapHazards = List.unmodifiable(
+        loaded.where((h) => !h.isSimulated && h.origin != HazardOrigin.demo),
+      );
+      _realMapHazardsLoaded = true;
+      if (_latestPosition != null &&
+          !_carlaDemoService.isRunning &&
+          !_demoReplaySync.isEnabled) {
+        _evaluateRisk();
+        notifyListeners();
+      }
+    } catch (_) {
+      // Persistence may be uninitialized in isolated desktop tests
+    } finally {
+      _isLoadingRealMapHazards = false;
+    }
+  }
+
+  @visibleForTesting
+  void setCachedRealHazardsForTesting(List<HazardRecord> hazards) {
+    _cachedRealMapHazards = List.unmodifiable(
+      hazards.where((h) => !h.isSimulated && h.origin != HazardOrigin.demo),
+    );
+    _realMapHazardsLoaded = true;
+  }
+
+  @visibleForTesting
+  void processGpsPositionForTesting(Position position, {DateTime? now}) {
+    _handleLiveGpsPosition(position, evaluationTime: now);
+  }
+
+  Future<void> _maybeAutoSyncCommunityAndReload(double lat, double lon) async {
+    if (!_persistenceEnabled) return;
+    if (!_realMapHazardsLoaded) {
+      await refreshCachedRealHazards();
+    }
+    if (!_cloudSyncService.isConfigured || _isAutoSyncingCommunity) return;
+    _isAutoSyncingCommunity = true;
+    try {
+      await _cloudSyncService.syncPendingHazards();
+      final downloaded = await _cloudSyncService.fetchCommunityHazards(
+        centerLat: lat,
+        centerLon: lon,
+        radiusKm: 10.0,
+      );
+      if (downloaded > 0) {
+        await refreshCachedRealHazards();
+      }
+    } catch (_) {
+      // Cloud sync stays strictly non-blocking when offline
+    } finally {
+      _isAutoSyncingCommunity = false;
+    }
+  }
+
   void _onPosition(Position position) {
     if (_carlaDemoService.isRunning) return;
+    _handleLiveGpsPosition(position);
+  }
+
+  void _handleLiveGpsPosition(Position position, {DateTime? evaluationTime}) {
     _latestPosition = position;
     final session = _sessionToken;
     final reading = _gpsService.processPosition(position);
@@ -527,6 +619,14 @@ class RiskManager extends ChangeNotifier {
       _weather = weather;
       notifyListeners();
     });
+    if (_persistenceEnabled && !_realMapHazardsLoaded) {
+      unawaited(refreshCachedRealHazards());
+    }
+    unawaited(_maybeAutoSyncCommunityAndReload(position.latitude, position.longitude));
+    _evaluateRisk(
+      evaluationTime:
+          evaluationTime ?? (reading.isValid ? reading.timestamp : null),
+    );
     notifyListeners();
   }
 
@@ -808,7 +908,10 @@ class RiskManager extends ChangeNotifier {
       );
     }
 
-    // Persist confirmed road hazards asynchronously without blocking inference/UI
+    // Persist confirmed road hazards asynchronously without blocking inference/UI.
+    // When Demo Studio Map Sync is active during virtual video replay, auto-record
+    // confirmed road hazards strictly as isolated DEMO markers projected ahead of
+    // the simulated vehicle (never queued for physical community upload).
     for (final track in _currentRoadTracks) {
       if (track.isConfirmed && !track.alreadyLogged) {
         track.alreadyLogged = true;
@@ -818,7 +921,15 @@ class RiskManager extends ChangeNotifier {
           'id=#${track.trackId} cls=${track.hazardClass.displayName} '
           'meanConf=${track.meanConfidence.toStringAsFixed(2)} box=${track.smoothedBox}',
         );
-        _persistRoadHazard(track, now);
+        if (_demoReplaySync.isEnabled && _lastTrafficSourceIsVirtual) {
+          unawaited(_demoReplaySync.onConfirmedRoadHazard(
+            track,
+            observedAt: now,
+            reporterId: _cloudSyncService.reporterId,
+          ));
+        } else {
+          _persistRoadHazard(track, now);
+        }
       }
     }
 
@@ -876,10 +987,14 @@ class RiskManager extends ChangeNotifier {
       if (_cloudSyncService.isConfigured) {
         await _cloudSyncService.syncPendingHazards();
       }
+      await refreshCachedRealHazards();
     });
   }
 
   void markVisualInputStale() {
+    if (_demoReplaySync.isEnabled) {
+      _demoReplaySync.setPaused(true);
+    }
     if (_lastVisualObservationAt == null && _currentTracks.isEmpty) return;
     _lastVisualObservationAt = null;
     _lastTempoObservationAt = null;
@@ -998,15 +1113,51 @@ class RiskManager extends ChangeNotifier {
 
     _lastContextVector = context;
     final engineTimer = Stopwatch()..start();
-    final assessment = _riskEngine.assessRisk(context);
+    var assessment = _riskEngine.assessRisk(context);
     engineTimer.stop();
     _lastRiskEvaluationDurationMs = engineTimer.elapsedMicroseconds ~/ 1000;
     _scheduler.recordRiskEvaluation(durationMs: _lastRiskEvaluationDurationMs);
+
+    final mappedAlert = _evaluateLiveMappedHazardProximity(now);
+    if (mappedAlert != null) {
+      final mappedRisk = mappedAlert.toRiskAssessment();
+      if (!assessment.hasHazard ||
+          _riskSeverity(mappedRisk.level) > _riskSeverity(assessment.level)) {
+        assessment = mappedRisk.copyWith(
+          roadSafetyScore:
+              math.min(assessment.roadSafetyScore, mappedRisk.roadSafetyScore),
+        );
+      }
+    }
 
     _safetyScoreSum += assessment.roadSafetyScore;
     _safetyScoreSamples++;
 
     _applyAssessment(assessment, now);
+  }
+
+  ProximityHazardAlert? _evaluateLiveMappedHazardProximity(DateTime now) {
+    final pos = _latestPosition;
+    if (pos == null ||
+        _carlaDemoService.isRunning ||
+        _demoReplaySync.isEnabled ||
+        _cachedRealMapHazards.isEmpty) {
+      _activeMappedProximityAlert = null;
+      return null;
+    }
+    final effSpeedKmh = overrideSpeed ??
+        _currentSpeed ??
+        (pos.speed.isFinite ? pos.speed * 3.6 : 0.0);
+    final heading = (effSpeedKmh >= 3.0 && pos.heading.isFinite) ? pos.heading : null;
+    final res = _liveProximityMonitor.evaluate(
+      vehicleLat: pos.latitude,
+      vehicleLon: pos.longitude,
+      headingDegrees: heading,
+      hazards: _cachedRealMapHazards,
+      nowOverride: now,
+    );
+    _activeMappedProximityAlert = res.nearest;
+    return res.nearest;
   }
 
   /// Configurable ROI / bonnet exclusion shared with [RoadHazardDetectorService]
@@ -1594,9 +1745,11 @@ class RiskManager extends ChangeNotifier {
                 nextHazardClass.isNotEmpty &&
                 _pendingHazardClass != nextHazardClass) ||
             (_pendingReason != null && _pendingReason != next.primaryReason));
-    if (_pendingLevel != next.level ||
-        domainMismatch ||
-        activeHazardSwitchNeedsConfirm) {
+    final confirmDelay = RiskConfirmationPolicy.delayFor(next);
+    if (confirmDelay > Duration.zero &&
+        (_pendingLevel != next.level ||
+            domainMismatch ||
+            activeHazardSwitchNeedsConfirm)) {
       _pendingLevel = next.level;
       _pendingDomain = next.primaryDomain;
       _pendingReason = next.primaryReason;
@@ -1605,14 +1758,15 @@ class RiskManager extends ChangeNotifier {
       notifyListeners();
       return;
     }
+    _pendingLevel = next.level;
     _pendingDomain ??= next.primaryDomain;
     _pendingReason = next.primaryReason;
     if (nextHazardClass.isNotEmpty) {
       _pendingHazardClass ??= nextHazardClass;
     }
+    _pendingSince ??= now;
 
-    if (_pendingSince != null &&
-        now.difference(_pendingSince!) >= RiskConfirmationPolicy.delayFor(next)) {
+    if (now.difference(_pendingSince!) >= confirmDelay) {
       final materialChange = !_currentAssessment.hasHazard ||
           imminentCollisionJump ||
           hazardIdentityChanged;
@@ -1700,15 +1854,19 @@ class RiskManager extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    if (_pendingLevel != next.level || _pendingReason != next.primaryReason) {
+    final confirmDelay = RiskConfirmationPolicy.delayFor(next);
+    if (confirmDelay > Duration.zero &&
+        (_pendingLevel != next.level || _pendingReason != next.primaryReason)) {
       _pendingLevel = next.level;
       _pendingReason = next.primaryReason;
       _pendingSince = now;
       notifyListeners();
       return;
     }
-    if (_pendingSince != null &&
-        now.difference(_pendingSince!) >= RiskConfirmationPolicy.delayFor(next)) {
+    _pendingLevel = next.level;
+    _pendingReason = next.primaryReason;
+    _pendingSince ??= now;
+    if (now.difference(_pendingSince!) >= confirmDelay) {
       final changed = _currentAssessment.level != next.level ||
           _currentAssessment.primaryReason != next.primaryReason;
       _currentAssessment = next.copyWith(

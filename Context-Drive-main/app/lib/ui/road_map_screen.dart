@@ -10,6 +10,7 @@ import '../managers/risk_manager.dart';
 import '../models/hazard_record.dart';
 import '../models/road_hazard.dart';
 import '../services/carla_demo_service.dart';
+import '../services/demo_replay_sync_service.dart';
 import '../services/gps_service.dart';
 import '../services/hazard_proximity_monitor.dart';
 import '../services/route_recommendation_service.dart';
@@ -34,9 +35,11 @@ class RoadMapScreen extends StatefulWidget {
   const RoadMapScreen({
     super.key,
     this.enableNetworkTiles = true,
+    this.simRouteProvider,
   });
 
   final bool enableNetworkTiles;
+  final RouteProvider? simRouteProvider;
 
   @override
   State<RoadMapScreen> createState() => _RoadMapScreenState();
@@ -45,6 +48,7 @@ class RoadMapScreen extends StatefulWidget {
 class _RoadMapScreenState extends State<RoadMapScreen> {
   final MapController _mapController = MapController();
   late final RouteRecommendationService _routeService;
+  late final RouteProvider _simRouteProvider;
   final HazardProximityMonitor _proximityMonitor = HazardProximityMonitor();
 
   List<HazardRecord> _hazards = const [];
@@ -76,22 +80,28 @@ class _RoadMapScreenState extends State<RoadMapScreen> {
   _MapTapAction _tapAction = _MapTapAction.setDestination;
   LatLng? _simStart;
   LatLng? _simEnd;
+  List<LatLng> _simPolyline = const [];
   LatLng? _simVehicle;
   double? _simHeadingDeg;
-  double _simProgress = 0.0;
   bool _simPlaying = false;
+  bool _isResolvingSimRoute = false;
+  int _simRouteFetchSeq = 0;
   Timer? _simTimer;
   ProximityHazardAlert? _activeProximityAlert;
+  DemoReplaySyncService? _replaySync;
+  int _lastSeenReplayRev = -1;
 
   @override
   void initState() {
     super.initState();
     _routeService = RouteRecommendationService();
+    _simRouteProvider = widget.simRouteProvider ?? OsrmRouteProvider();
     _showOsmTiles = widget.enableNetworkTiles;
   }
 
   @override
   void dispose() {
+    _replaySync?.removeListener(_onReplaySyncChanged);
     _simTimer?.cancel();
     super.dispose();
   }
@@ -101,8 +111,44 @@ class _RoadMapScreenState extends State<RoadMapScreen> {
     super.didChangeDependencies();
     if (!_loadScheduled) {
       _loadScheduled = true;
+      _replaySync = context.read<RiskManager>().demoReplaySync;
+      _lastSeenReplayRev = _replaySync!.hazardRevision;
+      _replaySync!.addListener(_onReplaySyncChanged);
+      _syncLocalStateFromReplay(_replaySync!);
       _refreshStoreData();
     }
+  }
+
+  void _syncLocalStateFromReplay(DemoReplaySyncService sync) {
+    if (sync.isEnabled) {
+      _simVehicle = sync.activeVehiclePosition ?? sync.currentPosition;
+      _simHeadingDeg = sync.currentHeadingDeg;
+      _simStart = (sync.hasLocalRoute || sync.destinationLocation != null)
+          ? sync.startLocation
+          : _simStart;
+      _simEnd = sync.destinationLocation;
+      _simPolyline = sync.routePolyline;
+      _activeProximityAlert = sync.activeProximityAlert;
+    } else {
+      _simVehicle = sync.activeVehiclePosition;
+      _simHeadingDeg = sync.currentHeadingDeg;
+      _simStart = sync.hasLocalRoute ? sync.startLocation : null;
+      _simEnd = sync.destinationLocation;
+      _simPolyline = sync.routePolyline;
+      _activeProximityAlert = sync.activeProximityAlert;
+    }
+  }
+
+  void _onReplaySyncChanged() {
+    final sync = _replaySync;
+    if (sync == null || !mounted) return;
+    if (sync.hazardRevision != _lastSeenReplayRev) {
+      _lastSeenReplayRev = sync.hazardRevision;
+      _refreshStoreData();
+    }
+    setState(() {
+      _syncLocalStateFromReplay(sync);
+    });
   }
 
   List<HazardRecord> get _visibleHazards => _hazards.where((h) {
@@ -152,7 +198,8 @@ class _RoadMapScreenState extends State<RoadMapScreen> {
           _selectedHazard = null;
         }
       });
-      if (_simVehicle != null) {
+      rm.demoReplaySync.setKnownHazards(hazards);
+      if (!rm.demoReplaySync.isEnabled && _simVehicle != null) {
         _checkProximity(_simVehicle!, _simHeadingDeg);
       }
     } catch (_) {
@@ -311,52 +358,47 @@ class _RoadMapScreenState extends State<RoadMapScreen> {
         await _openAddDemoHazard(latLng);
         break;
       case _MapTapAction.setSimStart:
+        _simRouteFetchSeq++;
+        final existingDest = _simEnd;
+        context.read<RiskManager>().demoReplaySync.configure(
+              enabled: true,
+              startLocation: latLng,
+              markLocalRoute: true,
+              manualProgress: existingDest != null ? 0.0 : null,
+            );
         setState(() {
           _simStart = latLng;
           _simVehicle = latLng;
-          _simProgress = 0.0;
-          _simHeadingDeg = _simEnd != null
-              ? HazardProximityMonitor.bearingDegrees(
-                  latLng.latitude,
-                  latLng.longitude,
-                  _simEnd!.latitude,
-                  _simEnd!.longitude,
-                )
-              : null;
-          _tapAction = _simEnd == null ? _MapTapAction.setSimEnd : _MapTapAction.setDestination;
+          _simPolyline = existingDest != null ? [latLng, existingDest] : const [];
+          _tapAction =
+              existingDest == null ? _MapTapAction.setSimEnd : _MapTapAction.setDestination;
         });
-        _proximityMonitor.reset();
-        _checkProximity(latLng, _simHeadingDeg);
+        if (existingDest != null) {
+          unawaited(_resolveSimRoadRoute(latLng, existingDest));
+        }
         break;
       case _MapTapAction.setSimEnd:
-        setState(() {
-          _simEnd = latLng;
-          if (_simStart != null) {
-            _simHeadingDeg = HazardProximityMonitor.bearingDegrees(
-              _simStart!.latitude,
-              _simStart!.longitude,
-              latLng.latitude,
-              latLng.longitude,
-            );
-          }
-          _tapAction = _MapTapAction.setDestination;
-        });
+        final start = _simStart;
+        if (start != null) {
+          setState(() {
+            _simEnd = latLng;
+            _tapAction = _MapTapAction.setDestination;
+          });
+          unawaited(_resolveSimRoadRoute(start, latLng));
+        } else {
+          context.read<RiskManager>().demoReplaySync.configure(
+                enabled: true,
+                destinationLocation: latLng,
+                markLocalRoute: true,
+              );
+          setState(() {
+            _simEnd = latLng;
+            _tapAction = _MapTapAction.setSimStart;
+          });
+        }
         break;
       case _MapTapAction.moveSimVehicle:
-        final prev = _simVehicle;
-        final heading = prev != null
-            ? HazardProximityMonitor.bearingDegrees(
-                prev.latitude,
-                prev.longitude,
-                latLng.latitude,
-                latLng.longitude,
-              )
-            : null;
-        setState(() {
-          _simVehicle = latLng;
-          _simHeadingDeg = heading;
-        });
-        _checkProximity(latLng, heading);
+        context.read<RiskManager>().demoReplaySync.setManualVehiclePosition(latLng);
         break;
       case _MapTapAction.setDestination:
         break;
@@ -426,7 +468,9 @@ class _RoadMapScreenState extends State<RoadMapScreen> {
       ),
     );
     if (confirmed != true || !mounted) return;
-    final deleted = await context.read<RiskManager>().hazardStore.clearDemoHazards();
+    final rm = context.read<RiskManager>();
+    await rm.demoReplaySync.clearCurrentSessionHazards();
+    final deleted = await rm.hazardStore.clearDemoHazards();
     _stopSim();
     _proximityMonitor.reset();
     if (!mounted) return;
@@ -436,6 +480,74 @@ class _RoadMapScreenState extends State<RoadMapScreen> {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text('Cleared $deleted simulated demo hazard(s).')),
     );
+  }
+
+  Future<void> _resolveSimRoadRoute(LatLng start, LatLng end) async {
+    final seq = ++_simRouteFetchSeq;
+    final rm = context.read<RiskManager>();
+    rm.demoReplaySync.configure(
+      enabled: true,
+      startLocation: start,
+      destinationLocation: end,
+      routePolyline: [start, end],
+      markLocalRoute: true,
+      manualProgress: 0.0,
+    );
+    if (mounted) {
+      setState(() {
+        _isResolvingSimRoute = true;
+        _simStart = start;
+        _simEnd = end;
+        _simPolyline = [start, end];
+      });
+    }
+    try {
+      final res = await _simRouteProvider.fetchRoutes(
+        origin: start,
+        destination: end,
+      );
+      if (!mounted || seq != _simRouteFetchSeq) return;
+      if (res.routes.isNotEmpty && res.routes.first.geometry.length >= 2) {
+        final geom = res.routes.first.geometry;
+        context.read<RiskManager>().demoReplaySync.configure(
+              enabled: true,
+              startLocation: start,
+              destinationLocation: end,
+              routePolyline: geom,
+              markLocalRoute: true,
+            );
+        setState(() => _simPolyline = geom);
+      } else if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Road routing unavailable offline; using direct path.'),
+          ),
+        );
+      }
+    } catch (_) {
+      // Keep fallback direct segment when offline
+    } finally {
+      if (mounted && seq == _simRouteFetchSeq) {
+        setState(() => _isResolvingSimRoute = false);
+      }
+    }
+  }
+
+  void _clearSim() {
+    _simRouteFetchSeq++;
+    _stopSim();
+    _proximityMonitor.reset();
+    context.read<RiskManager>().demoReplaySync.clearSim();
+    setState(() {
+      _simStart = null;
+      _simEnd = null;
+      _simVehicle = null;
+      _simHeadingDeg = null;
+      _simPolyline = const [];
+      _isResolvingSimRoute = false;
+      _activeProximityAlert = null;
+      _tapAction = _MapTapAction.setDestination;
+    });
   }
 
   void _toggleSimPlay() {
@@ -449,9 +561,9 @@ class _RoadMapScreenState extends State<RoadMapScreen> {
       );
       return;
     }
-    if (_simProgress >= 1.0) {
-      _simProgress = 0.0;
-      _proximityMonitor.reset();
+    final sync = context.read<RiskManager>().demoReplaySync;
+    if (sync.progress >= 1.0) {
+      sync.configure(manualProgress: 0.0);
     }
     setState(() => _simPlaying = true);
     _simTimer = Timer.periodic(const Duration(milliseconds: 500), (_) {
@@ -459,30 +571,15 @@ class _RoadMapScreenState extends State<RoadMapScreen> {
         _stopSim();
         return;
       }
-      _stepSim(0.05);
+      _stepSim(0.03);
     });
   }
 
   void _stepSim(double delta) {
     if (_simStart == null || _simEnd == null) return;
-    final nextP = (_simProgress + delta).clamp(0.0, 1.0);
-    final pos = LatLng(
-      _simStart!.latitude + (_simEnd!.latitude - _simStart!.latitude) * nextP,
-      _simStart!.longitude + (_simEnd!.longitude - _simStart!.longitude) * nextP,
-    );
-    final heading = HazardProximityMonitor.bearingDegrees(
-      _simStart!.latitude,
-      _simStart!.longitude,
-      _simEnd!.latitude,
-      _simEnd!.longitude,
-    );
-    setState(() {
-      _simProgress = nextP;
-      _simVehicle = pos;
-      _simHeadingDeg = heading;
-    });
-    _mapController.move(pos, _mapController.camera.zoom);
-    _checkProximity(pos, heading);
+    final sync = context.read<RiskManager>().demoReplaySync;
+    final nextP = sync.stepManualProgress(delta);
+    _mapController.move(sync.currentPosition, _mapController.camera.zoom);
     if (nextP >= 1.0) {
       _stopSim();
     }
@@ -645,13 +742,21 @@ class _RoadMapScreenState extends State<RoadMapScreen> {
                   label: _demoMode ? 'Demo ON' : 'Demo Mode',
                   active: _demoMode,
                   accent: Colors.purpleAccent,
-                  onTap: () => setState(() {
-                    _demoMode = !_demoMode;
-                    if (!_demoMode) {
-                      _stopSim();
-                      _tapAction = _MapTapAction.setDestination;
-                    }
-                  }),
+                  onTap: () {
+                    final sync = context.read<RiskManager>().demoReplaySync;
+                    setState(() {
+                      _demoMode = !_demoMode;
+                      if (_demoMode) {
+                        sync.configure(
+                          enabled: true,
+                          startLocation: _simStart ?? center,
+                        );
+                      } else {
+                        _stopSim();
+                        _tapAction = _MapTapAction.setDestination;
+                      }
+                    });
+                  },
                 ),
               ],
             ),
@@ -797,14 +902,16 @@ class _RoadMapScreenState extends State<RoadMapScreen> {
                         );
                       }).toList(),
                     ),
-                  // Simulated Drive Path Polyline
+                  // Simulated Drive Road Polyline
                   if (_simStart != null && _simEnd != null)
                     PolylineLayer(
                       polylines: [
                         Polyline(
-                          points: [_simStart!, _simEnd!],
+                          points: _simPolyline.length >= 2
+                              ? _simPolyline
+                              : [_simStart!, _simEnd!],
                           color: Colors.purpleAccent,
-                          strokeWidth: 4.0,
+                          strokeWidth: 4.5,
                         ),
                       ],
                     ),
@@ -872,6 +979,17 @@ class _RoadMapScreenState extends State<RoadMapScreen> {
                             size: 28,
                           ),
                         ),
+                      if (_simStart != null)
+                        Marker(
+                          point: _simStart!,
+                          width: 30,
+                          height: 30,
+                          child: const Icon(
+                            Icons.trip_origin,
+                            color: Colors.greenAccent,
+                            size: 24,
+                          ),
+                        ),
                       if (_simEnd != null)
                         Marker(
                           point: _simEnd!,
@@ -907,49 +1025,57 @@ class _RoadMapScreenState extends State<RoadMapScreen> {
                 ],
               ),
 
-              // Proximity Early Warning Banner (Simulated Driver or Live Proximity)
-              if (_activeProximityAlert != null)
-                Positioned(
-                  left: 12,
-                  right: 64,
-                  top: 12,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                    decoration: BoxDecoration(
-                      color: _activeProximityAlert!.isUrgent
-                          ? Colors.redAccent.withValues(alpha: 0.92)
-                          : Colors.orangeAccent.withValues(alpha: 0.92),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: Colors.white70),
-                    ),
-                    child: Row(
-                      children: [
-                        const Icon(Icons.warning_amber_rounded, color: Colors.black, size: 22),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(
-                                _activeProximityAlert!.title,
-                                style: const TextStyle(
-                                  color: Colors.black,
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 12.5,
+              // Proximity Early Warning Banner (Simulated Driver or Live Drive Proximity)
+              Builder(
+                builder: (context) {
+                  final liveBannerAlert = context.select<RiskManager, ProximityHazardAlert?>(
+                    (r) => r.activeMappedProximityAlert,
+                  );
+                  final bannerAlert = _activeProximityAlert ?? liveBannerAlert;
+                  if (bannerAlert == null) return const SizedBox.shrink();
+                  return Positioned(
+                    left: 12,
+                    right: 64,
+                    top: 12,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: bannerAlert.isUrgent
+                            ? Colors.redAccent.withValues(alpha: 0.92)
+                            : Colors.orangeAccent.withValues(alpha: 0.92),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: Colors.white70),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.warning_amber_rounded, color: Colors.black, size: 22),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  bannerAlert.title,
+                                  style: const TextStyle(
+                                    color: Colors.black,
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 12.5,
+                                  ),
                                 ),
-                              ),
-                              Text(
-                                _activeProximityAlert!.message,
-                                style: const TextStyle(color: Colors.black87, fontSize: 11.5),
-                              ),
-                            ],
+                                Text(
+                                  bannerAlert.message,
+                                  style: const TextStyle(color: Colors.black87, fontSize: 11.5),
+                                ),
+                              ],
+                            ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ),
-                ),
+                  );
+                },
+              ),
 
               // Go to Current Location Floating Button
               Positioned(
@@ -1031,92 +1157,150 @@ class _RoadMapScreenState extends State<RoadMapScreen> {
 
   Widget _buildDemoControlBar(LatLng center) {
     final rm = context.read<RiskManager>();
+    final sync = rm.demoReplaySync;
     return Container(
       color: const Color(0xFF1D1628),
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Row(
-          children: [
-            _actionChip(
-              icon: Icons.add_location_alt,
-              label: 'Tap Add Hazard',
-              active: _tapAction == _MapTapAction.addDemoHazard,
-              accent: Colors.purpleAccent,
-              onTap: () => setState(() => _tapAction = _MapTapAction.addDemoHazard),
-            ),
-            const SizedBox(width: 6),
-            _actionChip(
-              icon: Icons.edit_location_alt,
-              label: 'Coords',
-              accent: Colors.purpleAccent,
-              onTap: () => _openAddDemoHazard(_simVehicle ?? center),
-            ),
-            const SizedBox(width: 6),
-            _actionChip(
-              icon: Icons.trip_origin,
-              label: 'Sim Start',
-              active: _tapAction == _MapTapAction.setSimStart,
-              accent: Colors.purpleAccent,
-              onTap: () => setState(() => _tapAction = _MapTapAction.setSimStart),
-            ),
-            const SizedBox(width: 6),
-            _actionChip(
-              icon: Icons.flag,
-              label: 'Sim Dest',
-              active: _tapAction == _MapTapAction.setSimEnd,
-              accent: Colors.purpleAccent,
-              onTap: () => setState(() => _tapAction = _MapTapAction.setSimEnd),
-            ),
-            const SizedBox(width: 6),
-            _actionChip(
-              icon: Icons.open_with,
-              label: 'Move Sim',
-              active: _tapAction == _MapTapAction.moveSimVehicle,
-              accent: Colors.purpleAccent,
-              onTap: () => setState(() => _tapAction = _MapTapAction.moveSimVehicle),
-            ),
-            const SizedBox(width: 6),
-            _actionChip(
-              icon: _simPlaying ? Icons.pause : Icons.play_arrow,
-              label: _simPlaying ? 'Pause' : 'Play Sim',
-              active: _simPlaying,
-              accent: Colors.greenAccent,
-              onTap: _toggleSimPlay,
-            ),
-            const SizedBox(width: 6),
-            _actionChip(
-              icon: Icons.skip_next,
-              label: 'Step',
-              accent: Colors.greenAccent,
-              onTap: () => _stepSim(0.12),
-            ),
-            const SizedBox(width: 6),
-            _actionChip(
-              icon: Icons.share,
-              label: 'Demo JSON',
-              accent: Colors.cyanAccent,
-              onTap: () async {
-                await showDemoShareJsonDialog(
-                  context,
-                  exportJson: rm.hazardStore.exportDemoHazardsAsJson,
-                  importJson: (raw) async {
-                    final n = await rm.hazardStore.importSharedDemoHazardsFromJson(raw);
-                    await _refreshStoreData();
-                    return n;
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                _actionChip(
+                  icon: Icons.sync,
+                  label: sync.isEnabled ? 'Video Sync ON' : 'Video Sync',
+                  active: sync.isEnabled,
+                  accent: Colors.tealAccent,
+                  onTap: () {
+                    sync.configure(
+                      enabled: !sync.isEnabled,
+                      startLocation: _simStart ?? center,
+                    );
+                    setState(() {});
                   },
-                );
-              },
+                ),
+                const SizedBox(width: 6),
+                _actionChip(
+                  icon: Icons.add_location_alt,
+                  label: 'Tap Add Hazard',
+                  active: _tapAction == _MapTapAction.addDemoHazard,
+                  accent: Colors.purpleAccent,
+                  onTap: () => setState(() => _tapAction = _MapTapAction.addDemoHazard),
+                ),
+                const SizedBox(width: 6),
+                _actionChip(
+                  icon: Icons.edit_location_alt,
+                  label: 'Coords',
+                  accent: Colors.purpleAccent,
+                  onTap: () => _openAddDemoHazard(_simVehicle ?? center),
+                ),
+                const SizedBox(width: 6),
+                _actionChip(
+                  icon: Icons.trip_origin,
+                  label: 'Sim Start',
+                  active: _tapAction == _MapTapAction.setSimStart,
+                  accent: Colors.purpleAccent,
+                  onTap: () => setState(() => _tapAction = _MapTapAction.setSimStart),
+                ),
+                const SizedBox(width: 6),
+                _actionChip(
+                  icon: Icons.flag,
+                  label: 'Sim Dest',
+                  active: _tapAction == _MapTapAction.setSimEnd,
+                  accent: Colors.purpleAccent,
+                  onTap: () => setState(() => _tapAction = _MapTapAction.setSimEnd),
+                ),
+                const SizedBox(width: 6),
+                _actionChip(
+                  icon: Icons.open_with,
+                  label: 'Move Sim',
+                  active: _tapAction == _MapTapAction.moveSimVehicle,
+                  accent: Colors.purpleAccent,
+                  onTap: () => setState(() => _tapAction = _MapTapAction.moveSimVehicle),
+                ),
+                const SizedBox(width: 6),
+                _actionChip(
+                  icon: _simPlaying ? Icons.pause : Icons.play_arrow,
+                  label: _simPlaying ? 'Pause' : 'Play Sim',
+                  active: _simPlaying,
+                  accent: Colors.greenAccent,
+                  onTap: _toggleSimPlay,
+                ),
+                const SizedBox(width: 6),
+                _actionChip(
+                  icon: Icons.skip_next,
+                  label: 'Step',
+                  accent: Colors.greenAccent,
+                  onTap: () => _stepSim(0.10),
+                ),
+                const SizedBox(width: 6),
+                _actionChip(
+                  icon: Icons.clear_all,
+                  label: 'Clear Sim',
+                  accent: Colors.pinkAccent,
+                  onTap: _clearSim,
+                ),
+                const SizedBox(width: 6),
+                _actionChip(
+                  icon: Icons.share,
+                  label: 'Demo JSON',
+                  accent: Colors.cyanAccent,
+                  onTap: () async {
+                    await showDemoShareJsonDialog(
+                      context,
+                      exportJson: rm.hazardStore.exportDemoHazardsAsJson,
+                      importJson: (raw) async {
+                        final n = await rm.hazardStore.importSharedDemoHazardsFromJson(raw);
+                        await _refreshStoreData();
+                        return n;
+                      },
+                    );
+                  },
+                ),
+                const SizedBox(width: 6),
+                _actionChip(
+                  icon: Icons.cleaning_services,
+                  label: 'Clear Session',
+                  accent: Colors.orangeAccent,
+                  onTap: () async {
+                    final n = await sync.clearCurrentSessionHazards();
+                    await _refreshStoreData();
+                    if (!mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text('Cleared $n replay session hazard(s).')),
+                    );
+                  },
+                ),
+                const SizedBox(width: 6),
+                _actionChip(
+                  icon: Icons.delete_sweep,
+                  label: 'Clear Demo',
+                  accent: Colors.redAccent,
+                  onTap: _confirmClearDemoHazards,
+                ),
+              ],
             ),
-            const SizedBox(width: 6),
-            _actionChip(
-              icon: Icons.delete_sweep,
-              label: 'Clear Demo',
-              accent: Colors.redAccent,
-              onTap: _confirmClearDemoHazards,
+          ),
+          if (sync.isEnabled || _isResolvingSimRoute)
+            Padding(
+              padding: const EdgeInsets.only(top: 5),
+              child: Text(
+                _isResolvingSimRoute
+                    ? 'Resolving real road route for Sim...'
+                    : 'Video Sync: t=${sync.videoTimeSec.toStringAsFixed(1)}s '
+                        '(${sync.isPaused ? "PAUSED" : "LIVE"}) • '
+                        '${sync.totalRouteMeters > 0 ? "Road ${sync.totalRouteMeters.round()}m • " : ""}'
+                        'Speed ${sync.speedKmh.toStringAsFixed(0)} km/h • '
+                        'Hazards: ${sync.confirmedHazardCount} • '
+                        'Warnings: ${sync.proximityWarningCount}',
+                style: const TextStyle(color: Colors.tealAccent, fontSize: 10.5),
+                overflow: TextOverflow.ellipsis,
+              ),
             ),
-          ],
-        ),
+        ],
       ),
     );
   }

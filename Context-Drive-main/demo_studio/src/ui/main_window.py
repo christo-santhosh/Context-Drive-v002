@@ -41,6 +41,7 @@ from ..streaming.tcp_sender import CdvfTcpSender, TcpConnectionState
 from ..telemetry.optional_telemetry import OptionalTelemetrySender
 from ..video.metadata import SUPPORTED_VIDEO_EXTENSIONS, VideoMetadata
 from .widgets import (
+    MapSyncPanel,
     OptionalTelemetryPanel,
     PhoneConnectionPanel,
     ScenarioPanel,
@@ -156,10 +157,12 @@ class DemoStudioMainWindow(QMainWindow):
         self.tabs_left = QTabWidget()
         self.scenario_panel = ScenarioPanel(SCENARIO_TAXONOMY)
         self.telemetry_panel = OptionalTelemetryPanel()
+        self.map_sync_panel = MapSyncPanel()
         self.txt_logs = QTextEdit()
         self.txt_logs.setReadOnly(True)
         self.txt_logs.setStyleSheet("font-family: Consolas, monospace; font-size: 11px;")
         self.tabs_left.addTab(self.scenario_panel, "Scenario Info")
+        self.tabs_left.addTab(self.map_sync_panel, "Map Sync")
         self.tabs_left.addTab(self.telemetry_panel, "Telemetry (Opt)")
         self.tabs_left.addTab(self.txt_logs, "Logs")
         left_layout.addWidget(self.tabs_left, 2)
@@ -300,6 +303,12 @@ class DemoStudioMainWindow(QMainWindow):
         self.telemetry_panel.telemetry_changed.connect(self._sync_telemetry_settings)
         self.telemetry_panel.load_csv_requested.connect(self._on_load_csv)
         self.telemetry_panel.clear_csv_requested.connect(self._on_clear_csv)
+
+        # Video-synchronized Map Demo controls
+        self.map_sync_panel.settings_changed.connect(self._sync_map_sync_settings)
+        self.map_sync_panel.play_sync_requested.connect(self._on_play_synced)
+        self.map_sync_panel.pause_sync_requested.connect(self._on_pause)
+        self.map_sync_panel.restart_sync_requested.connect(self._on_restart)
 
     def _load_config_into_ui(self) -> None:
         c = self.config.connection
@@ -513,6 +522,7 @@ class DemoStudioMainWindow(QMainWindow):
         self.monitoring_panel.lbl_res_qual.setText(f"{snap.stream_resolution} @ Q{snap.jpeg_quality}")
         self.monitoring_panel.lbl_timestamp.setText(f"{snap.playback_position_sec:.2f} s")
         self.monitoring_panel.lbl_errors.setText(str(snap.send_errors))
+        self._update_map_sync_readout(snap.playback_position_sec)
 
     def _on_worker_error(self, message: str) -> None:
         self.logger.error(message)
@@ -774,6 +784,79 @@ class DemoStudioMainWindow(QMainWindow):
         if idx >= 0:
             self.telemetry_panel.cmb_mode.setCurrentIndex(idx)
         self._sync_telemetry_settings()
+
+    # ── Video-Synchronized Map Demo Handlers ──
+    def _parse_optional_float(self, text: str) -> float | None:
+        raw = text.strip()
+        if not raw:
+            return None
+        try:
+            return float(raw)
+        except ValueError:
+            return None
+
+    def _sync_map_sync_settings(self) -> None:
+        enabled = bool(self.map_sync_panel.chk_enable.isChecked())
+        speed = float(self.map_sync_panel.spn_speed_kmh.value())
+        slat = self._parse_optional_float(self.map_sync_panel.txt_start_lat.text())
+        slon = self._parse_optional_float(self.map_sync_panel.txt_start_lon.text())
+        dlat = self._parse_optional_float(self.map_sync_panel.txt_dest_lat.text())
+        dlon = self._parse_optional_float(self.map_sync_panel.txt_dest_lon.text())
+        self._worker.update_map_sync_settings(
+            enabled=enabled,
+            speed_kmh=speed,
+            start_lat=slat,
+            start_lon=slon,
+            dest_lat=dlat,
+            dest_lon=dlon,
+        )
+        self._update_map_sync_readout(self._playback_pos_sec)
+
+    def _on_play_synced(self) -> None:
+        if not self.map_sync_panel.chk_enable.isChecked():
+            self.map_sync_panel.chk_enable.setChecked(True)
+        self._sync_map_sync_settings()
+        self._worker.play()
+
+    def _update_map_sync_readout(self, pos_sec: float) -> None:
+        import math
+
+        slat = self._parse_optional_float(self.map_sync_panel.txt_start_lat.text())
+        slon = self._parse_optional_float(self.map_sync_panel.txt_start_lon.text())
+        if slat is None or slon is None:
+            self.map_sync_panel.lbl_sim_pos.setText("Simulated Position: invalid start coords")
+            return
+        dlat = self._parse_optional_float(self.map_sync_panel.txt_dest_lat.text())
+        dlon = self._parse_optional_float(self.map_sync_panel.txt_dest_lon.text())
+        speed_mps = float(self.map_sync_panel.spn_speed_kmh.value()) / 3.6
+        dist_m = speed_mps * max(0.0, pos_sec)
+
+        if dlat is not None and dlon is not None:
+            phi1, phi2 = math.radians(slat), math.radians(dlat)
+            dl = math.radians(dlon - slon)
+            y = math.sin(dl) * math.cos(phi2)
+            x = math.cos(phi1) * math.sin(phi2) - math.sin(phi1) * math.cos(phi2) * math.cos(dl)
+            brng = math.atan2(y, x)
+            # Clamp to total distance
+            a = math.sin((phi2 - phi1) / 2) ** 2 + math.cos(phi1) * math.cos(phi2) * math.sin(dl / 2) ** 2
+            total_m = 6371000.0 * 2.0 * math.atan2(math.sqrt(a), math.sqrt(max(0.0, 1.0 - a)))
+            dist_m = min(dist_m, total_m)
+        else:
+            brng = 0.0  # North default
+
+        ang = dist_m / 6371000.0
+        lat1 = math.radians(slat)
+        lon1 = math.radians(slon)
+        lat2 = math.asin(math.sin(lat1) * math.cos(ang) + math.cos(lat1) * math.sin(ang) * math.cos(brng))
+        lon2 = lon1 + math.atan2(
+            math.sin(brng) * math.sin(ang) * math.cos(lat1),
+            math.cos(ang) - math.sin(lat1) * math.sin(lat2),
+        )
+        state_tag = "ON" if self.map_sync_panel.chk_enable.isChecked() else "OFF"
+        self.map_sync_panel.lbl_sim_pos.setText(
+            f"Map Sync [{state_tag}]: {math.degrees(lat2):.5f}, {math.degrees(lon2):.5f} "
+            f"(t={pos_sec:.1f}s, {dist_m:.0f}m)"
+        )
 
     # ── Clean Shutdown ──
     def closeEvent(self, event) -> None:  # noqa: N802

@@ -117,7 +117,7 @@ class HazardProximityMonitor {
 
       if (dist < closestDist) {
         closestDist = dist;
-        closest = _buildAlert(h, dist, now);
+        closest = buildAlert(h, dist, now);
       }
     }
 
@@ -139,7 +139,7 @@ class HazardProximityMonitor {
     return (nearest: closest, alertToAnnounce: null);
   }
 
-  ProximityHazardAlert _buildAlert(
+  ProximityHazardAlert buildAlert(
     HazardRecord h,
     double dist,
     DateTime now,

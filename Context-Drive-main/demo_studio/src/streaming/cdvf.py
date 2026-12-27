@@ -33,9 +33,17 @@ class CdvfFrameMeta:
     height: int
     format: str = "jpeg"
     protocol_version: int = CDVF_PROTOCOL_VERSION
+    # Optional backward-compatible video-synchronized Map Demo fields
+    map_sync_enabled: bool = False
+    playback_state: str | None = None
+    simulated_speed_kmh: float | None = None
+    sim_start_lat: float | None = None
+    sim_start_lon: float | None = None
+    sim_dest_lat: float | None = None
+    sim_dest_lon: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "protocolVersion": int(self.protocol_version),
             "scenarioRunId": str(self.scenario_run_id),
             "sequenceNumber": int(self.sequence_number),
@@ -45,6 +53,19 @@ class CdvfFrameMeta:
             "height": int(self.height),
             "format": str(self.format),
         }
+        if self.map_sync_enabled:
+            payload["mapSyncEnabled"] = True
+            if self.playback_state is not None:
+                payload["playbackState"] = str(self.playback_state)
+            if self.simulated_speed_kmh is not None:
+                payload["simulatedSpeedKmh"] = round(float(self.simulated_speed_kmh), 2)
+            if self.sim_start_lat is not None and self.sim_start_lon is not None:
+                payload["simStartLat"] = round(float(self.sim_start_lat), 6)
+                payload["simStartLon"] = round(float(self.sim_start_lon), 6)
+            if self.sim_dest_lat is not None and self.sim_dest_lon is not None:
+                payload["simDestLat"] = round(float(self.sim_dest_lat), 6)
+                payload["simDestLon"] = round(float(self.sim_dest_lon), 6)
+        return payload
 
 
 def pack_cdvf_packet(meta: CdvfFrameMeta | dict[str, Any], jpeg_bytes: bytes) -> bytes:

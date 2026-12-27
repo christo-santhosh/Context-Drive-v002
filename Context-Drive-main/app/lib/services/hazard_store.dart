@@ -424,6 +424,17 @@ class HazardStore {
     );
   }
 
+  /// Removes ONLY simulated demo hazards created by a specific video-replay session.
+  /// Manual demo hazards, community reports, and physical records remain untouched.
+  Future<int> clearDemoHazardsBySession(String sessionId) async {
+    final db = await database;
+    return db.delete(
+      'hazards',
+      where: 'is_simulated = 1 AND source = ? AND description LIKE ?',
+      whereArgs: ['demo', '%session=$sessionId%'],
+    );
+  }
+
   /// Fetches hazards bounded geographically around `(centerLat, centerLon)`.
   Future<List<HazardRecord>> fetchHazardsInRadius({
     required double centerLat,

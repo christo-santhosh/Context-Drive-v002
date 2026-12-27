@@ -1,13 +1,21 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:app/managers/risk_manager.dart';
+import 'package:app/models/context_vector.dart';
 import 'package:app/models/hazard_record.dart';
 import 'package:app/models/road_hazard.dart';
+import 'package:app/services/carla_demo_service.dart';
 import 'package:app/services/cloud_sync_service.dart';
+import 'package:app/services/gps_service.dart';
 import 'package:app/services/hazard_proximity_monitor.dart';
 import 'package:app/services/hazard_store.dart';
 import 'package:app/services/route_recommendation_service.dart';
+import 'package:app/services/time_context_service.dart';
+import 'package:app/services/weather_service.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:latlong2/latlong.dart';
@@ -483,6 +491,185 @@ void main() {
       );
       expect(routeRes.single.hazardCount, 0);
       expect(routeRes.single.isRecommended, isTrue);
+    });
+  });
+
+  group('Real-Drive Community & Physical Mapped Hazard Alerts in RiskManager', () {
+    Position makePos({
+      required double lat,
+      required double lon,
+      required DateTime ts,
+      double speedMps = 10.0,
+      double heading = 0.0,
+    }) =>
+        Position(
+          longitude: lon,
+          latitude: lat,
+          timestamp: ts,
+          accuracy: 5.0,
+          altitude: 0.0,
+          altitudeAccuracy: 1.0,
+          heading: heading,
+          headingAccuracy: 2.0,
+          speed: speedMps,
+          speedAccuracy: 1.0,
+        );
+
+    test('Live GPS approach triggers immediate RiskAssessment + TTS for community hazard while ignoring DEMO hazards', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      final spoken = <String>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+        const MethodChannel('contextdrive/voice_alerts'),
+        (call) async {
+          if (call.method == 'speak') {
+            spoken.add('${(call.arguments as Map)['message']}');
+          }
+          return null;
+        },
+      );
+
+      final tmpDir = await Directory.systemTemp.createTemp('cd_live_comm_');
+      final store = makeStore(p.join(tmpDir.path, 'live_comm.db'));
+      final rm = RiskManager(
+        GpsService(),
+        WeatherService(),
+        TimeContextService(),
+        CarlaDemoService(),
+        hazardStore: store,
+      );
+      addTearDown(() async {
+        rm.dispose();
+        await store.close();
+        if (await tmpDir.exists()) await tmpDir.delete(recursive: true);
+      });
+
+      final t0 = DateTime(2026, 12, 27, 15, 0);
+      // Seed 1 DEMO hazard right near start (MUST be ignored in real driving)
+      await store.insertDemoHazard(
+        hazardClass: RoadHazardClass.speedBreaker,
+        lat: 12.97125,
+        lon: 77.59460,
+        severity: 25,
+        confidence: 0.99,
+        observedAt: t0,
+      );
+      // Seed 1 COMMUNITY pothole at 12.97200, 77.59460
+      await store.upsertRemoteHazards([
+        HazardRecord(
+          dedupKey: 'comm_live_pothole_1',
+          hazardClass: RoadHazardClass.pothole,
+          observationLat: 12.97200,
+          observationLon: 77.59460,
+          estimatedHazardLat: 12.97200,
+          estimatedHazardLon: 77.59460,
+          locationAccuracyMeters: 6.0,
+          confidence: 0.86,
+          severity: 20,
+          firstObservedAt: t0,
+          lastConfirmedAt: t0,
+          source: 'community',
+          reporterId: 'driver_other',
+        ),
+      ]);
+      await rm.refreshCachedRealHazards();
+
+      // At 12.97120 -> ~89m south of community pothole, 5m south of DEMO speed breaker
+      rm.processGpsPositionForTesting(
+        makePos(lat: 12.97120, lon: 77.59460, ts: t0),
+        now: t0,
+      );
+      expect(rm.activeMappedProximityAlert, isNotNull);
+      expect(rm.activeMappedProximityAlert!.hazard.hazardClass, RoadHazardClass.pothole);
+      expect(rm.currentAssessment.hasHazard, isTrue);
+      expect(rm.currentAssessment.explanation?.title, 'Community Pothole Ahead');
+      expect(rm.currentAssessment.level, RiskLevel.high);
+      expect(spoken, isNotEmpty);
+
+      // Drive closer (~33m south) -> remains active with shorter distance message
+      rm.processGpsPositionForTesting(
+        makePos(lat: 12.97170, lon: 77.59460, ts: t0.add(const Duration(seconds: 4))),
+        now: t0.add(const Duration(seconds: 4)),
+      );
+      expect(rm.activeMappedProximityAlert!.isUrgent, isTrue);
+      expect(rm.currentAssessment.whatHappened, contains('nearby'));
+    });
+
+    test('Live GPS position auto-downloads community hazards when CloudSyncService is configured', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      final tmpDir = await Directory.systemTemp.createTemp('cd_auto_sync_');
+      final store = makeStore(p.join(tmpDir.path, 'auto_sync.db'));
+
+      final mockHttp = MockClient((req) async {
+        if (req.method == 'GET' && req.url.path.contains('/road_hazards')) {
+          return http.Response(
+            jsonEncode([
+              {
+                'dedup_key': 'comm_auto_sb_1',
+                'hazard_class': 'speed_breaker',
+                'observation_lat': 12.97200,
+                'observation_lon': 77.59460,
+                'estimated_hazard_lat': 12.97200,
+                'estimated_hazard_lon': 77.59460,
+                'location_accuracy_meters': 5.0,
+                'confidence': 0.90,
+                'severity': 15,
+                'first_observed_at': '2026-12-27T14:00:00.000Z',
+                'last_confirmed_at': '2026-12-27T14:05:00.000Z',
+                'source': 'physical',
+                'reporter_id': 'other_user',
+                'report_count': 2,
+                'is_simulated': false,
+              }
+            ]),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }
+        return http.Response('[]', 200);
+      });
+
+      final t0 = DateTime(2026, 12, 27, 15, 5);
+      final cloud = CloudSyncService(
+        store,
+        httpClient: mockHttp,
+        reporterId: 'my_device',
+        clock: () => t0,
+      )..configure(url: 'https://example.supabase.co', anonKey: 'test-key');
+
+      final rm = RiskManager(
+        GpsService(),
+        WeatherService(),
+        TimeContextService(),
+        CarlaDemoService(),
+        hazardStore: store,
+        cloudSyncService: cloud,
+      );
+      addTearDown(() async {
+        rm.dispose();
+        await store.close();
+        if (await tmpDir.exists()) await tmpDir.delete(recursive: true);
+      });
+
+      // Trigger first live GPS fix ~70m south -> kicks off auto community sync
+      rm.processGpsPositionForTesting(
+        makePos(lat: 12.97135, lon: 77.59460, ts: t0),
+        now: t0,
+      );
+      // Let background download + SQLite cache reload complete
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+
+      final stored = await store.fetchAllHazards(includeSimulated: false);
+      expect(stored.length, 1);
+      expect(stored.single.origin, HazardOrigin.community);
+
+      // Next GPS update immediately alerts on the auto-downloaded community hazard
+      rm.processGpsPositionForTesting(
+        makePos(lat: 12.97145, lon: 77.59460, ts: t0.add(const Duration(seconds: 1))),
+        now: t0.add(const Duration(seconds: 1)),
+      );
+      expect(rm.activeMappedProximityAlert, isNotNull);
+      expect(rm.currentAssessment.explanation?.title, 'Community Speed Breaker Ahead');
     });
   });
 }

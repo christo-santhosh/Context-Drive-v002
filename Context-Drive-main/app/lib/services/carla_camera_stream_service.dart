@@ -24,6 +24,15 @@ class CarlaVideoFrame {
   final DateTime receivedAt;
   final int sourceGeneration;
 
+  // Optional video-synchronized Map Demo metadata sent by Demo Studio
+  final bool mapSyncEnabled;
+  final String? playbackState; // 'playing', 'paused', 'stopped'
+  final double? simulatedSpeedKmh;
+  final double? simStartLat;
+  final double? simStartLon;
+  final double? simDestLat;
+  final double? simDestLon;
+
   CarlaVideoFrame({
     required this.protocolVersion,
     required this.scenarioRunId,
@@ -36,6 +45,13 @@ class CarlaVideoFrame {
     required this.imageBytes,
     required this.receivedAt,
     this.sourceGeneration = 1,
+    this.mapSyncEnabled = false,
+    this.playbackState,
+    this.simulatedSpeedKmh,
+    this.simStartLat,
+    this.simStartLon,
+    this.simDestLat,
+    this.simDestLon,
   });
 
   int frameAgeMsAt([DateTime? now]) =>
@@ -442,6 +458,13 @@ class CarlaCameraStreamService extends ChangeNotifier {
         imageBytes: imgBytes,
         receivedAt: now,
         sourceGeneration: _sourceGeneration,
+        mapSyncEnabled: meta['mapSyncEnabled'] == true,
+        playbackState: meta['playbackState'] as String?,
+        simulatedSpeedKmh: (meta['simulatedSpeedKmh'] as num?)?.toDouble(),
+        simStartLat: (meta['simStartLat'] as num?)?.toDouble(),
+        simStartLon: (meta['simStartLon'] as num?)?.toDouble(),
+        simDestLat: (meta['simDestLat'] as num?)?.toDouble(),
+        simDestLon: (meta['simDestLon'] as num?)?.toDouble(),
       );
 
       _status = CarlaStreamStatus.connected;
