@@ -92,7 +92,9 @@ class RiskManager extends ChangeNotifier {
       hazardStore: _hazardStore,
       riskAlertService: _riskAlertService,
       voiceEnabledProvider: () => _voiceAlertsEnabled,
+      speakAlertsDirectly: false,
     );
+    _demoReplaySync.addListener(_onDemoReplaySyncChanged);
     _wasCarlaRunning = _carlaDemoService.isRunning;
     _lastStreamRunId = carlaStreamService?.currentRunId;
     _lastStreamGeneration = carlaStreamService?.sourceGeneration ?? 0;
@@ -1118,7 +1120,9 @@ class RiskManager extends ChangeNotifier {
     _lastRiskEvaluationDurationMs = engineTimer.elapsedMicroseconds ~/ 1000;
     _scheduler.recordRiskEvaluation(durationMs: _lastRiskEvaluationDurationMs);
 
-    final mappedAlert = _evaluateLiveMappedHazardProximity(now);
+    final mappedAlert = _demoReplaySync.isEnabled
+        ? _demoReplaySync.activeProximityAlert
+        : _evaluateLiveMappedHazardProximity(now);
     if (mappedAlert != null) {
       final mappedRisk = mappedAlert.toRiskAssessment();
       if (!assessment.hasHazard ||
@@ -1154,6 +1158,18 @@ class RiskManager extends ChangeNotifier {
     _safetyScoreSamples++;
 
     _applyAssessment(assessment, now);
+  }
+
+  String? _lastDemoProximityKey;
+
+  void _onDemoReplaySyncChanged() {
+    final alert = _demoReplaySync.isEnabled
+        ? _demoReplaySync.activeProximityAlert
+        : null;
+    final key = alert == null ? null : '${alert.hazard.dedupKey}:${alert.isUrgent}';
+    if (key == _lastDemoProximityKey) return;
+    _lastDemoProximityKey = key;
+    _evaluateRisk();
   }
 
   ProximityHazardAlert? _evaluateLiveMappedHazardProximity(DateTime now) {
@@ -2050,6 +2066,7 @@ class RiskManager extends ChangeNotifier {
 
   @override
   void dispose() {
+    _demoReplaySync.removeListener(_onDemoReplaySyncChanged);
     _carlaDemoService.removeListener(_onCarlaServiceChanged);
     carlaStreamService?.removeListener(_onCarlaStreamChanged);
     _imuService.removeListener(_onImuUpdated);

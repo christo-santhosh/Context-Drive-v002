@@ -30,34 +30,40 @@ class ProximityHazardAlert {
 
   /// Converts into a standard [RiskAssessment] so existing [RiskAlertService]
   /// TTS and cooldown logic can be reused directly.
-  RiskAssessment toRiskAssessment() => RiskAssessment(
+  ///
+  /// Voice alerts are intentionally kept short and direct (no origin prefix
+  /// like "simulated" and no approximate distance wording).
+  RiskAssessment toRiskAssessment() {
+    final shortVoice = '${hazard.hazardClass.displayName} ahead. Slow down.';
+    return RiskAssessment(
+      level: level,
+      roadRiskLevel: level,
+      dataQualityStatus: hazard.origin == HazardOrigin.demo
+          ? AssessmentDataQuality.limited
+          : AssessmentDataQuality.good,
+      whatHappened: message,
+      whyExplanation:
+          'GPS proximity check detected a ${hazard.origin.name} ${hazard.hazardClass.displayName.toLowerCase()} '
+          'approximately ${distanceMeters.round()} m away.',
+      recommendation: 'Slow down and watch the road ahead.',
+      primaryReason: 'Approaching mapped ${hazard.hazardClass.displayName}',
+      primaryDomain: 'road',
+      explanation: AlertExplanation(
         level: level,
-        roadRiskLevel: level,
-        dataQualityStatus: hazard.origin == HazardOrigin.demo
-            ? AssessmentDataQuality.limited
-            : AssessmentDataQuality.good,
-        whatHappened: message,
-        whyExplanation:
-            'GPS proximity check detected a ${hazard.origin.name} ${hazard.hazardClass.displayName.toLowerCase()} '
-            'approximately ${distanceMeters.round()} m away.',
-        recommendation: 'Slow down and watch the road ahead.',
-        primaryReason: 'Approaching mapped ${hazard.hazardClass.displayName}',
-        primaryDomain: 'road',
-        explanation: AlertExplanation(
-          level: level,
-          domain: 'road',
-          hazardClass: hazard.hazardClass.displayName,
-          title: title,
-          direction: 'ahead',
-          approachDescription: '~${distanceMeters.round()} m away (GPS proximity)',
-          trackedDuration: null,
-          detectionConfidence: hazard.confidence,
-          visualMessage: message,
-          audioMessage: message,
-          recommendedAction: 'Slow down and watch the road ahead.',
-          isPassive: false,
-        ),
-      );
+        domain: 'road',
+        hazardClass: hazard.hazardClass.displayName,
+        title: title,
+        direction: 'ahead',
+        approachDescription: '~${distanceMeters.round()} m away (GPS proximity)',
+        trackedDuration: null,
+        detectionConfidence: hazard.confidence,
+        visualMessage: message,
+        audioMessage: shortVoice,
+        recommendedAction: 'Slow down and watch the road ahead.',
+        isPassive: false,
+      ),
+    );
+  }
 }
 
 /// Evaluates upcoming mapped road hazards relative to a real or simulated
@@ -151,16 +157,20 @@ class HazardProximityMonitor {
         : (isHighSev ? RiskLevel.high : RiskLevel.moderate);
 
     final originPrefix = switch (h.origin) {
-      HazardOrigin.demo => 'Simulated',
+      HazardOrigin.demo => '',
       HazardOrigin.community => 'Community',
       HazardOrigin.physical => 'Mapped',
     };
     final label = h.hazardClass.displayName;
-    final title = '$originPrefix $label Ahead';
+    final title = originPrefix.isEmpty ? '$label Ahead' : '$originPrefix $label Ahead';
     final distText = '${dist.round()} m';
     final message = urgent
-        ? '$originPrefix ${label.toLowerCase()} nearby (~$distText). Slow down.'
-        : 'Approaching ${originPrefix.toLowerCase()} ${label.toLowerCase()} (~$distText ahead).';
+        ? (originPrefix.isEmpty
+            ? '$label nearby (~$distText). Slow down.'
+            : '$originPrefix ${label.toLowerCase()} nearby (~$distText). Slow down.')
+        : (originPrefix.isEmpty
+            ? 'Approaching ${label.toLowerCase()} (~$distText ahead).'
+            : 'Approaching ${originPrefix.toLowerCase()} ${label.toLowerCase()} (~$distText ahead).');
 
     return ProximityHazardAlert(
       hazard: h,

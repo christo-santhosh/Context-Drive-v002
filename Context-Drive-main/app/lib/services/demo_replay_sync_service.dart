@@ -29,6 +29,7 @@ class DemoReplaySyncService extends ChangeNotifier {
     bool Function()? voiceEnabledProvider,
     HazardProximityMonitor? proximityMonitor,
     this.duplicateRadiusMeters = 18.0,
+    this.speakAlertsDirectly = true,
   })  : _hazardStore = hazardStore,
         _riskAlertService = riskAlertService,
         _voiceEnabledProvider = voiceEnabledProvider ?? _defaultVoiceEnabled,
@@ -47,6 +48,10 @@ class DemoReplaySyncService extends ChangeNotifier {
   final bool Function() _voiceEnabledProvider;
   final HazardProximityMonitor _proximityMonitor;
   final double duplicateRadiusMeters;
+  /// When `false`, [RiskManager] consumes [activeProximityAlert] so voice
+  /// alerts only fire alongside a visibly displayed risk alert card (never
+  /// while the HUD still says `MONITORING`).
+  final bool speakAlertsDirectly;
 
   bool _isEnabled = false;
   bool _isPaused = false;
@@ -680,12 +685,14 @@ class DemoReplaySyncService extends ChangeNotifier {
     final alert = _proximityMonitor.buildAlert(existing, distM, observedAt);
     _activeProximityAlert = alert;
     _proximityWarningCount++;
-    unawaited(
-      _riskAlertService.announce(
-        alert.toRiskAssessment(),
-        enabled: _voiceEnabledProvider(),
-      ),
-    );
+    if (speakAlertsDirectly) {
+      unawaited(
+        _riskAlertService.announce(
+          alert.toRiskAssessment(),
+          enabled: _voiceEnabledProvider(),
+        ),
+      );
+    }
     notifyListeners();
   }
 
@@ -717,12 +724,14 @@ class DemoReplaySyncService extends ChangeNotifier {
     _activeProximityAlert = res.nearest;
     if (res.alertToAnnounce != null) {
       _proximityWarningCount++;
-      unawaited(
-        _riskAlertService.announce(
-          res.alertToAnnounce!.toRiskAssessment(),
-          enabled: _voiceEnabledProvider(),
-        ),
-      );
+      if (speakAlertsDirectly) {
+        unawaited(
+          _riskAlertService.announce(
+            res.alertToAnnounce!.toRiskAssessment(),
+            enabled: _voiceEnabledProvider(),
+          ),
+        );
+      }
     }
   }
 

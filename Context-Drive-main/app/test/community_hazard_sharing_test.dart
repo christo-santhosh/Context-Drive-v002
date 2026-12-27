@@ -446,7 +446,9 @@ void main() {
         nowOverride: t0.add(const Duration(seconds: 3)),
       );
       expect(early.alertToAnnounce, isNotNull);
-      expect(early.alertToAnnounce!.message, contains('Approaching simulated pothole'));
+      expect(early.alertToAnnounce!.title, 'Pothole Ahead');
+      expect(early.alertToAnnounce!.message, contains('Approaching pothole'));
+      expect(early.alertToAnnounce!.message.toLowerCase(), isNot(contains('simulated')));
 
       // ~78m away 1s later -> cooldown suppresses duplicate alert
       final dup = monitor.evaluate(
@@ -670,6 +672,66 @@ void main() {
       );
       expect(rm.activeMappedProximityAlert, isNotNull);
       expect(rm.currentAssessment.explanation?.title, 'Community Speed Breaker Ahead');
+    });
+
+    test('Proximity voice alert is short ("Alligator Crack ahead. Slow down.") and only speaks when RiskManager raises a visible alert', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      final spoken = <String>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+        const MethodChannel('contextdrive/voice_alerts'),
+        (call) async {
+          if (call.method == 'speak') {
+            spoken.add('${(call.arguments as Map)['message']}');
+          }
+          return null;
+        },
+      );
+
+      final tmpDir = await Directory.systemTemp.createTemp('cd_voice_short_');
+      final store = makeStore(p.join(tmpDir.path, 'voice_short.db'));
+      final rm = RiskManager(
+        GpsService(),
+        WeatherService(),
+        TimeContextService(),
+        CarlaDemoService(),
+        hazardStore: store,
+      );
+      addTearDown(() async {
+        rm.dispose();
+        await store.close();
+        if (await tmpDir.exists()) await tmpDir.delete(recursive: true);
+      });
+
+      final t0 = DateTime(2026, 12, 27, 16, 0);
+      final demoCrack = await store.insertDemoHazard(
+        hazardClass: RoadHazardClass.alligatorCrack,
+        lat: 12.97196,
+        lon: 77.59460,
+        severity: 20,
+        confidence: 0.90,
+        observedAt: t0,
+      );
+
+      rm.demoReplaySync.setKnownHazards([demoCrack]);
+      rm.demoReplaySync.configure(
+        enabled: true,
+        startLocation: const LatLng(12.97160, 77.59460), // ~40m south
+        destinationLocation: const LatLng(12.97300, 77.59460),
+        markLocalRoute: true,
+      );
+
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      // Visible alert MUST be raised (NOT stuck in MONITORING/low!)
+      expect(rm.currentAssessment.hasHazard, isTrue);
+      expect(rm.currentAssessment.level, isNot(RiskLevel.low));
+      // Spoken alert MUST be short and free of "simulated" / distance filler
+      expect(spoken, isNotEmpty);
+      expect(spoken.last, 'Alligator Crack ahead. Slow down.');
+      expect(spoken.last.toLowerCase(), isNot(contains('simulated')));
+      expect(spoken.last.toLowerCase(), isNot(contains('approx')));
+      expect(spoken.last.toLowerCase(), isNot(contains('40')));
     });
   });
 }
