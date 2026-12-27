@@ -30,6 +30,7 @@ class DemoReplaySyncService extends ChangeNotifier {
     HazardProximityMonitor? proximityMonitor,
     this.duplicateRadiusMeters = 18.0,
     this.speakAlertsDirectly = true,
+    this.allowExternalEnable = true,
   })  : _hazardStore = hazardStore,
         _riskAlertService = riskAlertService,
         _voiceEnabledProvider = voiceEnabledProvider ?? _defaultVoiceEnabled,
@@ -52,6 +53,10 @@ class DemoReplaySyncService extends ChangeNotifier {
   /// alerts only fire alongside a visibly displayed risk alert card (never
   /// while the HUD still says `MONITORING`).
   final bool speakAlertsDirectly;
+  /// When `false`, incoming Demo Studio frames with `mapSyncEnabled: true`
+  /// cannot silently turn on map marker creation while Demo Mode is OFF on
+  /// the phone.
+  final bool allowExternalEnable;
 
   bool _isEnabled = false;
   bool _isPaused = false;
@@ -365,8 +370,9 @@ class DemoReplaySyncService extends ChangeNotifier {
     }
 
     // Adopt optional map-sync configuration embedded by Demo Studio only when
-    // the user has NOT already configured a local Sim Start/Dest route on phone.
-    if (!_hasLocalRoute && frame.mapSyncEnabled) {
+    // external enable is allowed AND the user has NOT already configured a
+    // local Sim Start/Dest route on the phone Map tab.
+    if (!_hasLocalRoute && frame.mapSyncEnabled && (allowExternalEnable || _isEnabled)) {
       _isEnabled = true;
       if (frame.simStartLat != null && frame.simStartLon != null) {
         final nextStart = LatLng(frame.simStartLat!, frame.simStartLon!);

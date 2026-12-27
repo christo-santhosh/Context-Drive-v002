@@ -182,7 +182,7 @@ void main() {
             {
               'classIndex': idx,
               'className': name,
-              'confidence': 0.45,
+              'confidence': 0.58,
               'normalizedBox': {'left': 0.35, 'top': 0.58, 'right': 0.60, 'bottom': 0.76},
             },
           ],
@@ -502,6 +502,100 @@ void main() {
         confidence: 0.26,
       );
       expect(acceptedVru, isNotNull);
+    });
+  });
+
+  group('Strict Road-Damage Filtering & Map Persistence Bar', () {
+    test('Applies per-class confidence thresholds and rejects road markings, specks, and above-horizon boxes', () {
+      final t0 = DateTime(2026, 12, 28, 1, 30);
+      final parsed = RoadHazardDetectorService.parseDetectionMaps(
+        [
+          // Longitudinal crack below 0.52 -> rejected
+          {
+            'classIndex': 0,
+            'className': 'Longitudinal Crack',
+            'confidence': 0.48,
+            'normalizedBox': {'left': 0.40, 'top': 0.55, 'right': 0.48, 'bottom': 0.78},
+          },
+          // Alligator crack below 0.52 -> rejected
+          {
+            'classIndex': 2,
+            'className': 'Alligator Crack',
+            'confidence': 0.49,
+            'normalizedBox': {'left': 0.35, 'top': 0.55, 'right': 0.62, 'bottom': 0.76},
+          },
+          // Pothole below 0.32 -> rejected
+          {
+            'classIndex': 3,
+            'className': 'Pothole',
+            'confidence': 0.28,
+            'normalizedBox': {'left': 0.42, 'top': 0.60, 'right': 0.54, 'bottom': 0.72},
+          },
+          // Above-horizon artifact (bottom < 0.35 for pothole) -> rejected
+          {
+            'classIndex': 3,
+            'className': 'Pothole',
+            'confidence': 0.85,
+            'normalizedBox': {'left': 0.42, 'top': 0.15, 'right': 0.55, 'bottom': 0.30},
+          },
+          // Tiny speck (area < 0.0005 for pothole) -> rejected
+          {
+            'classIndex': 3,
+            'className': 'Pothole',
+            'confidence': 0.85,
+            'normalizedBox': {'left': 0.48, 'top': 0.68, 'right': 0.495, 'bottom': 0.695},
+          },
+          // Thin side lane marking misclassified as longitudinal crack -> rejected
+          {
+            'classIndex': 0,
+            'className': 'Longitudinal Crack',
+            'confidence': 0.72,
+            'normalizedBox': {'left': 0.10, 'top': 0.55, 'right': 0.125, 'bottom': 0.85},
+          },
+          // Clearly visible mid-distance pothole (0.36 conf, bottom=0.40) -> accepted!
+          {
+            'classIndex': 3,
+            'className': 'Pothole',
+            'confidence': 0.36,
+            'normalizedBox': {'left': 0.42, 'top': 0.34, 'right': 0.52, 'bottom': 0.40},
+          },
+        ],
+        observationTime: t0,
+      );
+      expect(parsed.length, 1);
+      expect(parsed.single.hazardClass, RoadHazardClass.pothole);
+    });
+
+    test('shouldPersistRoadHazard uses recall-balanced bar for potholes and strict bar for cracks', () {
+      const cfg = DetectionRoiConfig();
+      final t0 = DateTime(2026, 12, 28, 1, 30);
+
+      // Pothole: 2 frames @ 0.40 -> alerts immediately, waits for 3rd frame / 0.50 conf for map pin
+      final pTrack = TrackedRoadHazard(
+        trackId: 1,
+        hazardClass: RoadHazardClass.pothole,
+        smoothedBox: const Rect.fromLTRB(0.42, 0.62, 0.56, 0.74),
+        confidence: 0.40,
+        firstSeen: t0,
+      )..visibleFrames = 2;
+      expect(pTrack.isConfirmed, isTrue);
+      expect(cfg.shouldPersistRoadHazard(pTrack), isFalse);
+
+      // Pothole: 3 frames @ 0.40 -> persists to map
+      pTrack.visibleFrames = 3;
+      expect(cfg.shouldPersistRoadHazard(pTrack), isTrue);
+
+      // Crack: 3 frames @ 0.53 -> stays alert-only until 4 frames or >= 0.58 conf
+      final cTrack = TrackedRoadHazard(
+        trackId: 2,
+        hazardClass: RoadHazardClass.longitudinalCrack,
+        smoothedBox: const Rect.fromLTRB(0.42, 0.58, 0.50, 0.78),
+        confidence: 0.53,
+        firstSeen: t0,
+      )..visibleFrames = 3;
+      expect(cfg.shouldPersistRoadHazard(cTrack), isFalse);
+      cTrack.visibleFrames = 4;
+      expect(cfg.shouldPersistRoadHazard(cTrack), isTrue);
     });
   });
 }

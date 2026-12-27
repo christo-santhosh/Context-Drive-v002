@@ -240,9 +240,8 @@ void main() {
       final res = engine.assessRisk(ctx);
       expect(res.primaryDomain, 'traffic');
       expect(res.explanation, isNotNull);
-      // Visual-only secondary badge present for high-confidence pothole (>=3 frames, >=0.55)
-      expect(res.explanation!.secondaryHazardLabels, ['Pothole']);
-      // Main alert text & TTS stay clean and short (no "Also: ...")
+      // Traffic alert stays pure — pothole only takes alert slot when no traffic alert is active
+      expect(res.explanation!.secondaryHazardLabels, isEmpty);
       expect(res.explanation!.visualMessage, isNot(contains('Also:')));
       expect(res.explanation!.audioMessage, isNot(contains('Also:')));
     });

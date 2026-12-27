@@ -753,6 +753,7 @@ class _RoadMapScreenState extends State<RoadMapScreen> {
                         );
                       } else {
                         _stopSim();
+                        sync.configure(enabled: false);
                         _tapAction = _MapTapAction.setDestination;
                       }
                     });

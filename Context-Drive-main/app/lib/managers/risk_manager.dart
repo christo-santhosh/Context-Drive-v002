@@ -93,6 +93,7 @@ class RiskManager extends ChangeNotifier {
       riskAlertService: _riskAlertService,
       voiceEnabledProvider: () => _voiceAlertsEnabled,
       speakAlertsDirectly: false,
+      allowExternalEnable: false,
     );
     _demoReplaySync.addListener(_onDemoReplaySyncChanged);
     _wasCarlaRunning = _carlaDemoService.isRunning;
@@ -910,12 +911,13 @@ class RiskManager extends ChangeNotifier {
       );
     }
 
-    // Persist confirmed road hazards asynchronously without blocking inference/UI.
-    // When Demo Studio Map Sync is active during virtual video replay, auto-record
-    // confirmed road hazards strictly as isolated DEMO markers projected ahead of
-    // the simulated vehicle (never queued for physical community upload).
+    // Persist road hazards onto the Road Map only once they clear the stricter
+    // persistence bar (`visibleFrames >= 4`, `meanConfidence >= 0.58`, or IMU
+    // bump corroboration) so brief false markings do not pollute map data.
     for (final track in _currentRoadTracks) {
-      if (track.isConfirmed && !track.alreadyLogged) {
+      if (track.isConfirmed &&
+          !track.alreadyLogged &&
+          roiConfig.shouldPersistRoadHazard(track)) {
         track.alreadyLogged = true;
         _roadHazardsCount++;
         debugPrint(
@@ -929,7 +931,7 @@ class RiskManager extends ChangeNotifier {
             observedAt: now,
             reporterId: _cloudSyncService.reporterId,
           ));
-        } else {
+        } else if (!_lastTrafficSourceIsVirtual && !_hasLiveCarlaVideoStream(now)) {
           _persistRoadHazard(track, now);
         }
       }
@@ -945,6 +947,12 @@ class RiskManager extends ChangeNotifier {
     bool sensorCorroborated = false,
   }) {
     if (!_persistenceEnabled) return;
+    // Never save virtual Demo Studio video detections as real physical hazards
+    // at the phone's GPS coordinates when Demo Mode is off.
+    if ((_lastTrafficSourceIsVirtual || _hasLiveCarlaVideoStream(now)) &&
+        !_carlaDemoService.isCarlaActive) {
+      return;
+    }
 
     double? lat;
     double? lon;

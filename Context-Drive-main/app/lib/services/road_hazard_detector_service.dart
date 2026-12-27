@@ -448,7 +448,7 @@ class RoadHazardDetectorService {
   }
 
   RoadHazardDetectorService({
-    this.confidenceThreshold = 0.25,
+    this.confidenceThreshold = 0.32,
     this.iouThreshold = 0.45,
     double? roiBottomFraction,
     DetectionRoiConfig? roiConfig,
@@ -590,7 +590,7 @@ class RoadHazardDetectorService {
   static List<RoadHazardDetection> parseDetectionMaps(
     List<dynamic> rawList, {
     required DateTime observationTime,
-    double confidenceThreshold = 0.25,
+    double confidenceThreshold = 0.32,
     double roiLeftNormalized = 0.0,
     double roiTopNormalized = 0.0,
     double roiWidthNormalized = 1.0,
@@ -601,12 +601,16 @@ class RoadHazardDetectorService {
     for (final item in rawList) {
       if (item is! Map) continue;
       final yoloRes = YOLOResult.fromMap(item);
-      if (yoloRes.confidence < confidenceThreshold) continue;
 
       final hazardClass =
           RoadHazardClassMetadata.fromLabel(yoloRes.className) ??
               RoadHazardClassMetadata.fromModelClassIndex(yoloRes.classIndex);
       if (hazardClass == null) continue;
+
+      final classFloor = roiConfig.minRoadConfidenceFor(hazardClass);
+      final effectiveThreshold =
+          confidenceThreshold > classFloor ? confidenceThreshold : classFloor;
+      if (yoloRes.confidence < effectiveThreshold) continue;
 
       final box = yoloRes.normalizedBox;
       final left = (roiLeftNormalized + box.left * roiWidthNormalized)

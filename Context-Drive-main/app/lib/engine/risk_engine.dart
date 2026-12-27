@@ -504,7 +504,28 @@ class RiskEngine {
     // -------------------------------------------------------------------------
     // 5. Sort & Consolidate Independent Domain Results
     // -------------------------------------------------------------------------
+    // ContextDrive 2.0 alert ordering:
+    // - Traffic actors (Pedestrian/Cyclist/Animal = 4, Vehicles = 3) always
+    //   take alert priority over non-critical road-surface hazards (`2`) so
+    //   ordinary potholes only appear in the alert screen when no traffic/VRU
+    //   alert is active, while genuinely CRITICAL acute road hazards (e.g.,
+    //   impact-corroborated hazard in adverse weather) still escalate overall
+    //   risk to Critical.
+    // - Within the same domain group (or equal criticality), higher severity
+    //   and higher domain priority win first.
     candidates.sort((a, b) {
+      if (context.evaluationMode == EvaluationMode.contextDrive2) {
+        final aIsCritical = a.severity == RiskLevel.critical;
+        final bIsCritical = b.severity == RiskLevel.critical;
+        if (aIsCritical == bIsCritical) {
+          final aIsTraffic = a.domain == 'traffic';
+          final bIsTraffic = b.domain == 'traffic';
+          if (aIsTraffic != bIsTraffic && (aIsTraffic || bIsTraffic)) {
+            if (a.domain == 'road' && bIsTraffic) return 1;
+            if (b.domain == 'road' && aIsTraffic) return -1;
+          }
+        }
+      }
       final sevCmp = _severity(b.severity).compareTo(_severity(a.severity));
       if (sevCmp != 0) return sevCmp;
       if (context.evaluationMode == EvaluationMode.contextDrive2) {
@@ -611,43 +632,19 @@ class RiskEngine {
       );
     }
 
-    // Strict Option B secondary visual badge whitelist:
-    // Allow at most 1 strongly confirmed acute road hazard (`Pothole` or
-    // `Speed Breaker` with >= 3 visible frames and meanConfidence >= 0.55)
-    // alongside the main alert. Never attach cracks, IMU bumps, motion blips,
-    // or low-confidence detections — and never alter alert text or TTS.
+    // Show pothole / road-damage alerts ONLY when no traffic/VRU alert is
+    // active (no secondary road badge clutter over active traffic alerts).
     final secondaryLabels = <String>[];
-    bool isStrongAcuteHazard(TrackedRoadHazard h) =>
-        h.isConfirmed &&
-        h.hazardClass.isAcuteShockHazard &&
-        h.visibleFrames >= 3 &&
-        h.meanConfidence >= 0.55;
-
     if (primary.domain == 'road' && primary.roadAssessment != null) {
       for (final h in primary.roadAssessment!.activeHazards) {
-        if (isStrongAcuteHazard(h) &&
+        if (h.isConfirmed &&
+            h.hazardClass.isAcuteShockHazard &&
+            h.visibleFrames >= 3 &&
+            h.meanConfidence >= 0.55 &&
             !explanation.title.toLowerCase().contains(h.hazardClass.displayName.toLowerCase())) {
           secondaryLabels.add(h.hazardClass.displayName);
           break;
         }
-      }
-    }
-    if (secondaryLabels.isEmpty) {
-      for (final c in candidates.skip(1)) {
-        if (c.domain != 'road' || c.roadAssessment == null) continue;
-        final ra = c.roadAssessment!;
-        final p = ra.primaryHazard;
-        if (p != null && isStrongAcuteHazard(p)) {
-          secondaryLabels.add(p.hazardClass.displayName);
-          break;
-        }
-        for (final h in ra.activeHazards) {
-          if (isStrongAcuteHazard(h)) {
-            secondaryLabels.add(h.hazardClass.displayName);
-            break;
-          }
-        }
-        if (secondaryLabels.isNotEmpty) break;
       }
     }
     if (secondaryLabels.isNotEmpty) {

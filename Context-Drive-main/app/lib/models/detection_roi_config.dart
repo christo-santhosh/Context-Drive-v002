@@ -60,8 +60,38 @@ class DetectionRoiConfig {
   /// always correspond to full-frame shadows, wet reflections, or hood glare.
   final double maxRoadHazardArea;
 
-  /// Minimum normalized area for a RoadGuard detection.
+  /// Minimum normalized area for a RoadGuard detection. Raised from `0.00025`
+  /// to `0.0015` to reject tiny road markings, paint chips, and texture specks.
   final double minRoadHazardArea;
+
+  /// Road-plane sanity bounds for RoadGuard detections. Boxes whose bottom lies
+  /// above [roadHazardMinBottom] (fences/trees/signs) or whose horizontal center
+  /// sits within [roadHazardEdgeMargin] of the left/right edges (curbs/drains)
+  /// are rejected as non-road artifacts.
+  final double roadHazardMinBottom;
+  final double roadHazardEdgeMargin;
+
+  /// Per-class minimum detector confidence floors for RoadGuard.
+  /// Potholes stay recall-first (`0.32`) because INT8 YOLOv8n scores visible
+  /// mid-distance potholes at `0.32–0.44`. Crack classes remain strict to
+  /// reject lane lines, tar seams, and dappled shadows.
+  final double minPotholeConfidence;
+  final double minSpeedBreakerConfidence;
+  final double minTransverseCrackConfidence;
+  final double minLongitudinalCrackConfidence;
+  final double minAlligatorCrackConfidence;
+
+  /// Pothole-specific geometry bounds allowing clearly visible mid-distance
+  /// potholes slightly higher on the road plane than strict crack filters.
+  final double minPotholeArea;
+  final double potholeMinBottom;
+
+  /// Stricter confirmation bar required before saving a road hazard onto the
+  /// persistent Road Map (or community upload queue).
+  final int mapPersistMinFrames;
+  final double mapPersistMinConfidence;
+  final int potholeMapPersistMinFrames;
+  final double potholeMapPersistMinConfidence;
 
   /// Half-width around horizontal center (`x = 0.5`) considered the ego
   /// vehicle's forward driving corridor (`|cx - 0.5| <= egoCorridorHalfWidth`).
@@ -88,12 +118,48 @@ class DetectionRoiConfig {
     this.minVehicleBoxArea = 0.0005,
     this.minVruBoxArea = 0.0003,
     this.maxRoadHazardArea = 0.65,
-    this.minRoadHazardArea = 0.00025,
+    this.minRoadHazardArea = 0.0015,
+    this.roadHazardMinBottom = 0.42,
+    this.roadHazardEdgeMargin = 0.08,
+    this.minPotholeConfidence = 0.32,
+    this.minSpeedBreakerConfidence = 0.45,
+    this.minTransverseCrackConfidence = 0.48,
+    this.minLongitudinalCrackConfidence = 0.52,
+    this.minAlligatorCrackConfidence = 0.52,
+    this.minPotholeArea = 0.0005,
+    this.potholeMinBottom = 0.35,
+    this.mapPersistMinFrames = 4,
+    this.mapPersistMinConfidence = 0.58,
+    this.potholeMapPersistMinFrames = 3,
+    this.potholeMapPersistMinConfidence = 0.50,
     this.egoCorridorHalfWidth = 0.30,
     this.minGroundedBottom = 0.25,
     this.minVehicleConfidence = 0.30,
     this.minVruConfidence = 0.25,
   });
+
+  /// Returns the minimum confidence required for a specific [RoadHazardClass].
+  double minRoadConfidenceFor(RoadHazardClass hazardClass) =>
+      switch (hazardClass) {
+        RoadHazardClass.pothole => minPotholeConfidence,
+        RoadHazardClass.speedBreaker => minSpeedBreakerConfidence,
+        RoadHazardClass.transverseCrack => minTransverseCrackConfidence,
+        RoadHazardClass.longitudinalCrack => minLongitudinalCrackConfidence,
+        RoadHazardClass.alligatorCrack => minAlligatorCrackConfidence,
+      };
+
+  /// Returns `true` only when a confirmed road hazard is strong enough to be
+  /// written onto the Road Map (and community upload queue).
+  bool shouldPersistRoadHazard(TrackedRoadHazard track) {
+    if (!track.isConfirmed) return false;
+    if (track.corroboratedByImpact) return true;
+    if (track.hazardClass == RoadHazardClass.pothole) {
+      return track.visibleFrames >= potholeMapPersistMinFrames ||
+          track.meanConfidence >= potholeMapPersistMinConfidence;
+    }
+    return track.visibleFrames >= mapPersistMinFrames ||
+        track.meanConfidence >= mapPersistMinConfidence;
+  }
 
   /// Preset tuned for windshield-mounted dashcams where a dark/squared bonnet
   /// occupies roughly the bottom 14% of the frame and far-side margins are
@@ -152,6 +218,19 @@ class DetectionRoiConfig {
         minVruBoxArea: minVruBoxArea,
         maxRoadHazardArea: maxRoadHazardArea,
         minRoadHazardArea: minRoadHazardArea,
+        roadHazardMinBottom: roadHazardMinBottom,
+        roadHazardEdgeMargin: roadHazardEdgeMargin,
+        minPotholeConfidence: minPotholeConfidence,
+        minSpeedBreakerConfidence: minSpeedBreakerConfidence,
+        minTransverseCrackConfidence: minTransverseCrackConfidence,
+        minLongitudinalCrackConfidence: minLongitudinalCrackConfidence,
+        minAlligatorCrackConfidence: minAlligatorCrackConfidence,
+        minPotholeArea: minPotholeArea,
+        potholeMinBottom: potholeMinBottom,
+        mapPersistMinFrames: mapPersistMinFrames,
+        mapPersistMinConfidence: mapPersistMinConfidence,
+        potholeMapPersistMinFrames: potholeMapPersistMinFrames,
+        potholeMapPersistMinConfidence: potholeMapPersistMinConfidence,
         egoCorridorHalfWidth: egoCorridorHalfWidth,
         minGroundedBottom: minGroundedBottom,
         minVehicleConfidence: minVehicleConfidence,
@@ -265,15 +344,27 @@ abstract final class DetectionSanitizer {
     return out;
   }
 
-  /// Validates a un-mapped RoadGuard hazard box against bonnet masking and
-  /// extreme full-frame shadow/reflection artifacts.
+  /// Validates an un-mapped RoadGuard hazard box against bonnet masking,
+  /// road-plane geometry, edge lane-marking artifacts, and full-frame shadows.
   static bool isValidRoadHazardBox(
     Rect box, {
     required RoadHazardClass hazardClass,
     DetectionRoiConfig config = const DetectionRoiConfig(),
   }) {
     final area = box.width * box.height;
-    if (area < config.minRoadHazardArea || area > config.maxRoadHazardArea) {
+    final isPothole = hazardClass == RoadHazardClass.pothole;
+    final minArea = isPothole ? config.minPotholeArea : config.minRoadHazardArea;
+    final minBottom =
+        isPothole ? config.potholeMinBottom : config.roadHazardMinBottom;
+    if (area < minArea || area > config.maxRoadHazardArea) {
+      return false;
+    }
+    // Reject detections floating above the road plane or hugging curb margins.
+    if (box.bottom < minBottom) {
+      return false;
+    }
+    final cx = box.center.dx;
+    if (cx < config.roadHazardEdgeMargin || cx > 1.0 - config.roadHazardEdgeMargin) {
       return false;
     }
     // Reject boxes located mostly inside the explicit static bonnet mask.
@@ -283,9 +374,15 @@ abstract final class DetectionSanitizer {
       final visibleAboveBonnet = (bonnetLine - box.top).clamp(0.0, box.height);
       if (visibleAboveBonnet / box.height < 0.45) return false;
     }
-    // Cracks and speed breakers can be wide/thin; potholes cannot be a 1-pixel line.
-    if (hazardClass == RoadHazardClass.pothole &&
-        (box.width < 0.015 || box.height < 0.012)) {
+    // Allow clearly visible mid-distance potholes while still rejecting razor lines.
+    if (isPothole && (box.width < 0.016 || box.height < 0.014)) {
+      return false;
+    }
+    // Reject very thin straight markings near side lane boundaries misclassified
+    // as longitudinal cracks.
+    if (hazardClass == RoadHazardClass.longitudinalCrack &&
+        box.width < 0.035 &&
+        (cx < 0.16 || cx > 0.84)) {
       return false;
     }
     return true;

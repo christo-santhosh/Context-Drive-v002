@@ -7,10 +7,11 @@ import '../models/road_hazard.dart';
 /// avoid duplicate GPS logging, and enable post-encounter bump corroboration.
 class RoadHazardTracker {
   RoadHazardTracker({
-    this.confidenceThreshold = 0.25,
+    this.confidenceThreshold = 0.32,
     this.iouThreshold = 0.20,
     this.maxMissedFrames = 4,
-    this.confirmationFrames = 2,
+    this.confirmationFrames = 3,
+    this.potholeConfirmationFrames = 2,
     this.maxTrackAge = const Duration(milliseconds: 2200),
     this.encounterWindow = const Duration(milliseconds: 2500),
     this.warningCooldown = const Duration(seconds: 6),
@@ -20,9 +21,15 @@ class RoadHazardTracker {
   final double iouThreshold;
   final int maxMissedFrames;
   final int confirmationFrames;
+  final int potholeConfirmationFrames;
   final Duration maxTrackAge;
   final Duration encounterWindow;
   final Duration warningCooldown;
+
+  int _requiredFramesFor(RoadHazardClass cls) =>
+      cls == RoadHazardClass.pothole
+          ? math.min(confirmationFrames, potholeConfirmationFrames)
+          : confirmationFrames;
 
   int _nextId = 1;
   final List<TrackedRoadHazard> _tracks = [];
@@ -69,7 +76,7 @@ class RoadHazardTracker {
       if (bestIdx != -1) {
         track.update(filtered[bestIdx], now);
         matched[bestIdx] = true;
-        if (track.visibleFrames >= confirmationFrames &&
+        if (track.visibleFrames >= _requiredFramesFor(track.hazardClass) &&
             track.warningState == RoadHazardWarningState.none) {
           track.warningState = RoadHazardWarningState.pending;
         }
@@ -100,7 +107,8 @@ class RoadHazardTracker {
       final expired = t.missedFrames >= maxMissedFrames ||
           now.difference(t.lastSeen) > maxTrackAge;
       if (expired) {
-        if (t.visibleFrames >= confirmationFrames && t.bottomPosition >= 0.55) {
+        if (t.visibleFrames >= _requiredFramesFor(t.hazardClass) &&
+            t.bottomPosition >= 0.55) {
           t.encountered = true;
           t.encounteredAt = now;
           t.warningState = RoadHazardWarningState.encountered;
@@ -134,7 +142,7 @@ class RoadHazardTracker {
   }
 
   bool shouldWarn(TrackedRoadHazard track, DateTime now) {
-    if (track.visibleFrames < confirmationFrames) return false;
+    if (track.visibleFrames < _requiredFramesFor(track.hazardClass)) return false;
     if (track.lastWarnedAt != null &&
         now.difference(track.lastWarnedAt!) < warningCooldown) {
       return false;

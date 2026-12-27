@@ -2,14 +2,21 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:app/managers/risk_manager.dart';
+import 'package:app/models/frame_metadata.dart';
 import 'package:app/models/hazard_record.dart';
 import 'package:app/models/road_hazard.dart';
 import 'package:app/services/carla_camera_stream_service.dart';
+import 'package:app/services/carla_demo_service.dart';
 import 'package:app/services/demo_replay_sync_service.dart';
+import 'package:app/services/gps_service.dart';
 import 'package:app/services/hazard_store.dart';
 import 'package:app/services/risk_alert_service.dart';
+import 'package:app/services/time_context_service.dart';
+import 'package:app/services/weather_service.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -568,6 +575,86 @@ void main() {
       expect(sync.activeProximityAlert!.hazard.dedupKey, existing.dedupKey);
       expect(sync.proximityWarningCount, greaterThanOrEqualTo(1));
       expect(spoken, isNotEmpty);
+    });
+
+    test('Virtual video playback with Demo Mode OFF never enables sync or adds physical/demo markers', () async {
+      final ctx = await makeIsolatedStore();
+      final rm = RiskManager(
+        GpsService(),
+        WeatherService(),
+        TimeContextService(),
+        CarlaDemoService(),
+        hazardStore: ctx.store,
+      );
+      addTearDown(() async {
+        rm.dispose();
+        await ctx.store.close();
+        if (await ctx.tmp.exists()) await ctx.tmp.delete(recursive: true);
+      });
+
+      final t0 = DateTime(2026, 12, 28, 2, 0);
+      rm.setPositionForTesting(Position(
+        latitude: 9.9312,
+        longitude: 76.2673,
+        timestamp: t0,
+        accuracy: 5.0,
+        altitude: 0.0,
+        altitudeAccuracy: 1.0,
+        heading: 0.0,
+        headingAccuracy: 1.0,
+        speed: 10.0,
+        speedAccuracy: 1.0,
+      ));
+
+      // Demo Studio sends mapSyncEnabled=true while phone Demo Mode is OFF
+      rm.demoReplaySync.onVideoFrame(CarlaVideoFrame(
+        protocolVersion: 1,
+        scenarioRunId: 'no_override_run',
+        sequenceNumber: 1,
+        simulationTime: 1.0,
+        simulationFrame: 10,
+        width: 854,
+        height: 480,
+        format: 'jpeg',
+        imageBytes: Uint8List(4),
+        receivedAt: t0,
+        mapSyncEnabled: true,
+        playbackState: 'playing',
+        simulatedSpeedKmh: 36.0,
+        simStartLat: 12.9716,
+        simStartLon: 77.5946,
+        simDestLat: 12.9746,
+        simDestLon: 77.5946,
+      ));
+      expect(rm.demoReplaySync.isEnabled, isFalse);
+
+      // Feed virtual frame traffic + 4 strong pothole detections
+      for (var i = 0; i < 4; i++) {
+        final ts = t0.add(Duration(milliseconds: i * 250));
+        final meta = FrameMetadata(
+          sourceName: 'carla',
+          sourceGeneration: 0,
+          sequenceNumber: i + 1,
+          capturedAt: ts,
+        );
+        rm.updateDetections(const [], frameMeta: meta, observationTime: ts);
+        rm.updateRoadHazardDetections(
+          [
+            RoadHazardDetection(
+              hazardClass: RoadHazardClass.pothole,
+              confidence: 0.85,
+              boundingBox: const Rect.fromLTRB(0.40, 0.60, 0.58, 0.76),
+              observedAt: ts,
+            ),
+          ],
+          frameMeta: meta,
+          observationTime: ts,
+        );
+      }
+
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(await ctx.store.fetchAllHazards(includeSimulated: true), isEmpty);
+      expect(await ctx.store.fetchAllHazards(includeSimulated: false), isEmpty);
     });
   });
 }
