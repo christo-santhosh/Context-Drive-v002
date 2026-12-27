@@ -1,0 +1,61 @@
+
+# Operating system
+.DS_Store
+Thumbs.db
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Python virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Python packaging
+*.egg
+*.egg-info/
+.installed.cfg
+.Python
+develop-eggs/
+eggs/
+.eggs/
+wheels/
+sdist/
+
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+
+# Flutter / Dart generated files
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+
+# Build artifacts
+**/build/
+**/.gradle/
+*.apk
+*.aab
+
+# IDE settings
+.idea/
+.vscode/
+
+# Logs and temporary files
+*.log
+demo_studio/logs/
+
+# Temporary generated video & local test videos (>100MB GitHub limit)
+output.mp4
+*.mp4
+
+# Temporary files
+*.tmp
+*.bak

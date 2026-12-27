@@ -1,0 +1,37 @@
+{
+  "connection": {
+    "mode": "wifi",
+    "usb_host": "127.0.0.1",
+    "wifi_host": "192.168.220.34",
+    "video_port": 8088,
+    "telemetry_port": 8080,
+    "auto_adb_forward": true,
+    "custom_adb_path": ""
+  },
+  "streaming": {
+    "target_fps": 12.0,
+    "jpeg_quality": 75,
+    "target_width": 854,
+    "target_height": 480,
+    "preserve_source_aspect": true,
+    "socket_timeout_sec": 2.0
+  },
+  "playback": {
+    "default_speed": 1.0,
+    "loop": false
+  },
+  "telemetry": {
+    "mode": "off",
+    "simulated_speed_kmh": 40.0,
+    "simulated_speed_limit": 30,
+    "simulated_is_raining": true,
+    "simulated_is_night": true,
+    "simulated_visibility": "clear",
+    "csv_path": ""
+  },
+  "recent_videos": [
+    "C:\\Users\\Sebastian Mathew\\OneDrive\\Desktop\\ContextDrive-SpeedLimit-API\\ContextDrive-master\\demo_studio\\14966361-uhd_3840_2160_30fps.mp4",
+    "C:\\Users\\Sebastian Mathew\\OneDrive\\Desktop\\ContextDrive-SpeedLimit-API\\ContextDrive-master\\demo_studio\\14690453_3840_2160_60fps.mp4",
+    "C:\\Users\\Sebastian Mathew\\OneDrive\\Desktop\\ContextDrive-SpeedLimit-API\\ContextDrive-master\\demo_studio\\istockphoto-2159760544-640_adpp_is.mp4"
+  ]
+}

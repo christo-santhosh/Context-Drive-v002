@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "video_filename": "",
+  "category": "Traffic",
+  "subcategory": "Vehicle approaching",
+  "notes": "Scenario metadata for demonstration organization only. Not sent as detections or risk overrides.",
+  "markers": [
+    {
+      "timestamp_sec": 2.5,
+      "description": "Lead vehicle enters forward lane"
+    },
+    {
+      "timestamp_sec": 6.0,
+      "description": "Developing approach expected on ContextDrive phone HUD"
+    }
+  ]
+}
