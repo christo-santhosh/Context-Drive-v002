@@ -5,8 +5,113 @@ import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
 
 import '../models/hazard_record.dart';
+import '../models/planned_trip.dart';
 import '../models/road_hazard.dart';
 import 'hazard_store.dart';
+import 'route_weather_forecast_service.dart';
+
+/// Configurable, transparent weights & thresholds for the `0..100`
+/// Route Safety Score.
+///
+/// NOTE: These are **initial engineering heuristics**, not calibrated accident
+/// probabilities. Scores reflect relative estimated exposure from available
+/// road-hazard records, ETA-matched weather forecasts, detour practicality,
+/// and observation coverage.
+class RouteScoringConfig {
+  final double maxHazardPenalty;
+  final double maxWeatherPenalty;
+  final double maxPracticalityPenalty;
+  final double maxCoveragePenalty;
+  final double lowerRiskMinScore;
+  final double moderateRiskMinScore;
+  final double elevatedRiskMinScore;
+  final double detourToleranceRatio; // Extra duration ratio before steep penalty
+
+  const RouteScoringConfig({
+    this.maxHazardPenalty = 45.0,
+    this.maxWeatherPenalty = 35.0,
+    this.maxPracticalityPenalty = 15.0,
+    this.maxCoveragePenalty = 5.0,
+    this.lowerRiskMinScore = 80.0,
+    this.moderateRiskMinScore = 60.0,
+    this.elevatedRiskMinScore = 40.0,
+    this.detourToleranceRatio = 0.25,
+  });
+
+  RouteRiskBand bandForScore(double score) {
+    if (score >= lowerRiskMinScore) return RouteRiskBand.lowerRisk;
+    if (score >= moderateRiskMinScore) return RouteRiskBand.moderateRisk;
+    if (score >= elevatedRiskMinScore) return RouteRiskBand.elevatedRisk;
+    return RouteRiskBand.higherRisk;
+  }
+}
+
+/// Complete analyzed candidate route for Safe Trip Planning.
+class TripRoutePlan {
+  final RouteOption route;
+  final DateTime departureTime;
+  final DateTime expectedArrivalTime;
+  final List<RouteHazardHit> matchedHazards;
+  final Map<RoadHazardClass, int> classDistribution;
+  final RouteWeatherSummary weather;
+  final double observedCoverageRatio;
+  final bool hasLowCoverageWarning;
+  final RouteScoreBreakdown scoreBreakdown;
+  final bool isRecommended;
+  final String recommendationReason;
+  final double extraMinutesVsFastest;
+  final double extraKmVsShortest;
+
+  const TripRoutePlan({
+    required this.route,
+    required this.departureTime,
+    required this.expectedArrivalTime,
+    required this.matchedHazards,
+    required this.classDistribution,
+    required this.weather,
+    required this.observedCoverageRatio,
+    required this.hasLowCoverageWarning,
+    required this.scoreBreakdown,
+    required this.isRecommended,
+    required this.recommendationReason,
+    required this.extraMinutesVsFastest,
+    required this.extraKmVsShortest,
+  });
+
+  int get hazardCount => matchedHazards.length;
+  double get safetyScore => scoreBreakdown.safetyScore;
+}
+
+/// Output of a full time-aware Safe Trip Planning analysis.
+class TripPlanningResult {
+  final PlaceSuggestion origin;
+  final PlaceSuggestion destination;
+  final DateTime departureTime;
+  final DateTime analyzedAt;
+  final List<TripRoutePlan> plans;
+  final String providerStatus;
+  final bool providerAvailable;
+  final bool onlySingleRouteAvailable;
+  final String? errorMessage;
+  final String? dataCaveat;
+
+  const TripPlanningResult({
+    required this.origin,
+    required this.destination,
+    required this.departureTime,
+    required this.analyzedAt,
+    required this.plans,
+    required this.providerStatus,
+    required this.providerAvailable,
+    this.onlySingleRouteAvailable = false,
+    this.errorMessage,
+    this.dataCaveat,
+  });
+
+  TripRoutePlan? get recommendedPlan => plans.isEmpty
+      ? null
+      : plans.firstWhere((p) => p.isRecommended, orElse: () => plans.first);
+}
 
 class RouteOption {
   final String routeId;
@@ -159,9 +264,444 @@ class OsrmRouteProvider implements RouteProvider {
 class RouteRecommendationService {
   RouteRecommendationService({
     RouteProvider? provider,
-  }) : _provider = provider ?? OsrmRouteProvider();
+    RouteWeatherForecastService? weatherForecastService,
+    RouteScoringConfig scoringConfig = const RouteScoringConfig(),
+  })  : _provider = provider ?? OsrmRouteProvider(),
+        _weatherForecastService =
+            weatherForecastService ?? RouteWeatherForecastService(),
+        _scoringConfig = scoringConfig;
 
   final RouteProvider _provider;
+  final RouteWeatherForecastService _weatherForecastService;
+  final RouteScoringConfig _scoringConfig;
+
+  /// Full pre-trip analysis combining real alternative routes, ETA-matched
+  /// forecast weather checkpoints, and deduplicated physical/community hazards.
+  /// Never fabricates alternative routes or future weather forecasts.
+  Future<TripPlanningResult> planTrip({
+    required PlaceSuggestion origin,
+    required PlaceSuggestion destination,
+    required DateTime departureTime,
+    required List<HazardRecord> hazards,
+    required List<({double lat, double lon, String source, DateTime observedAt})>
+        observedCoverage,
+    DateTime? now,
+  }) async {
+    final evalNow = now ?? DateTime.now();
+    // Strictly exclude simulated demo hazards from real trip safety planning.
+    final realHazards = hazards
+        .where((h) => !h.isSimulated && h.origin != HazardOrigin.demo)
+        .toList(growable: false);
+
+    final routeRes = await _provider.fetchRoutes(
+      origin: origin.location,
+      destination: destination.location,
+    );
+    if (routeRes.routes.isEmpty) {
+      return TripPlanningResult(
+        origin: origin,
+        destination: destination,
+        departureTime: departureTime,
+        analyzedAt: evalNow,
+        plans: const [],
+        providerStatus: routeRes.status,
+        providerAvailable: false,
+        errorMessage: routeRes.error ?? 'No drivable routes available.',
+      );
+    }
+
+    // Fetch ETA-aware weather forecast for every returned route in parallel.
+    final forecasts = await Future.wait(
+      routeRes.routes.map(
+        (r) => _weatherForecastService.fetchRouteForecast(
+          geometry: r.geometry,
+          departureTime: departureTime,
+          durationMinutes: r.estimatedDurationMinutes,
+          distanceKm: r.distanceKm,
+        ),
+      ),
+    );
+
+    final plans = evaluateTripPlans(
+      routes: routeRes.routes,
+      weatherSummaries: forecasts,
+      hazards: realHazards,
+      observedCoverage: observedCoverage,
+      departureTime: departureTime,
+      config: _scoringConfig,
+      now: evalNow,
+    );
+
+    final singleRoute = plans.length == 1;
+    final incompleteWeather = plans.any((p) => !p.weather.isComplete);
+    final caveats = <String>[];
+    if (singleRoute) {
+      caveats.add('Only one drivable route was returned by the routing provider.');
+    }
+    if (incompleteWeather) {
+      final anyAvail = plans.any((p) => p.weather.hasAnyForecast);
+      caveats.add(
+        anyAvail
+            ? 'Weather forecast data is partial along at least one route.'
+            : 'Weather forecast was unavailable for this departure time; scoring excludes weather.',
+      );
+    }
+    if (realHazards.isEmpty) {
+      caveats.add('No recorded real-world hazards found locally; unrecorded roads may still contain hazards.');
+    }
+
+    return TripPlanningResult(
+      origin: origin,
+      destination: destination,
+      departureTime: departureTime,
+      analyzedAt: evalNow,
+      plans: plans,
+      providerStatus: routeRes.status,
+      providerAvailable: true,
+      onlySingleRouteAvailable: singleRoute,
+      dataCaveat: caveats.isEmpty ? null : caveats.join(' '),
+    );
+  }
+
+  /// Pure, deterministic trip scoring & explainable recommendation function
+  /// (fully testable offline without network calls).
+  static List<TripRoutePlan> evaluateTripPlans({
+    required List<RouteOption> routes,
+    required List<RouteWeatherSummary> weatherSummaries,
+    required List<HazardRecord> hazards,
+    required List<({double lat, double lon, String source, DateTime observedAt})>
+        observedCoverage,
+    required DateTime departureTime,
+    RouteScoringConfig config = const RouteScoringConfig(),
+    DateTime? now,
+  }) {
+    if (routes.isEmpty) return const [];
+    final evalNow = now ?? DateTime.now();
+
+    final minTime = routes.map((r) => r.estimatedDurationMinutes).reduce(math.min);
+    final minDist = routes.map((r) => r.distanceKm).reduce(math.min);
+
+    final rawPlans = <({
+      RouteOption route,
+      DateTime arrival,
+      List<RouteHazardHit> hits,
+      Map<RoadHazardClass, int> distMap,
+      RouteWeatherSummary weather,
+      double coverage,
+      double hazardPenalty,
+      double weatherPenalty,
+      double practicalityPenalty,
+      double coveragePenalty,
+      double finalScore,
+      double extraMin,
+      double extraKm,
+      List<String> reasons,
+    })>[];
+
+    for (var i = 0; i < routes.length; i++) {
+      final route = routes[i];
+      final weather = i < weatherSummaries.length
+          ? weatherSummaries[i]
+          : RouteWeatherSummary.unavailable('Forecast missing', fetchedAt: evalNow);
+
+      final hits = _matchHazardsDeduplicated(route.geometry, hazards, evalNow);
+      final distMap = <RoadHazardClass, int>{};
+      var weightedSum = 0.0;
+      for (final hit in hits) {
+        final h = hit.hazard;
+        distMap[h.hazardClass] = (distMap[h.hazardClass] ?? 0) + 1;
+        final reliability = h.reliabilityScore(evalNow);
+        final repeatFactor = 1.0 + math.min((h.repeatCount - 1) * 0.15, 0.75);
+        final proximityFactor = (1.0 - (hit.distanceToRouteMeters / 60.0)).clamp(0.45, 1.0);
+        weightedSum += h.severity *
+            hit.freshnessWeight *
+            (0.5 + 0.5 * reliability) *
+            repeatFactor *
+            proximityFactor;
+      }
+
+      // Coverage along interpolated route points
+      final samples = _sampleRoutePoints(route.geometry, maxSamples: 40);
+      var covered = 0;
+      if (observedCoverage.isNotEmpty && samples.isNotEmpty) {
+        for (final pt in samples) {
+          final isCovered = observedCoverage.any(
+            (obs) =>
+                HazardStore.haversineMeters(pt.latitude, pt.longitude, obs.lat, obs.lon) <=
+                40.0,
+          );
+          if (isCovered) covered++;
+        }
+      }
+      final coverageRatio = samples.isEmpty ? 0.0 : covered / samples.length;
+
+      // Normalized hazard exposure: combines total weighted hazard impact AND
+      // density per km so short routes with 5 severe potholes still score poorly
+      // while very long routes aren't falsely penalized for distance alone.
+      final lenKm = math.max(0.5, route.distanceKm);
+      final weightedPerKm = weightedSum / lenKm;
+      final normalizedHazard = math.min(
+        1.0,
+        (weightedPerKm / 18.0) * 0.55 + (weightedSum / 90.0) * 0.45,
+      );
+      final hazardPenalty = normalizedHazard * config.maxHazardPenalty;
+
+      // Weather penalty from ETA-matched checkpoints (0 penalty if no forecast;
+      // explicitly flagged as incomplete instead of fabricating conditions).
+      final weatherRiskBlend = weather.hasAnyForecast
+          ? (weather.averageRiskScore * 0.65 + weather.peakRiskScore * 0.35)
+          : 0.0;
+      final weatherPenalty =
+          (weatherRiskBlend.clamp(0.0, 1.0)) * config.maxWeatherPenalty;
+
+      // Practicality penalty prevents extreme detours from beating a direct route.
+      final extraMin = math.max(0.0, route.estimatedDurationMinutes - minTime);
+      final extraKm = math.max(0.0, route.distanceKm - minDist);
+      final timeRatio = minTime > 0 ? extraMin / minTime : 0.0;
+      double practicalityFactor;
+      if (timeRatio <= config.detourToleranceRatio) {
+        practicalityFactor = (timeRatio / config.detourToleranceRatio) * 0.30;
+      } else {
+        practicalityFactor = (0.30 + ((timeRatio - config.detourToleranceRatio) * 1.4))
+            .clamp(0.30, 1.0);
+      }
+      final practicalityPenalty = practicalityFactor * config.maxPracticalityPenalty;
+
+      // Modest coverage uncertainty penalty when route has almost no local telemetry.
+      final coveragePenalty = coverageRatio < 0.15
+          ? config.maxCoveragePenalty
+          : (1.0 - coverageRatio) * (config.maxCoveragePenalty * 0.4);
+
+      final rawScore =
+          100.0 - hazardPenalty - weatherPenalty - practicalityPenalty - coveragePenalty;
+      final finalScore = rawScore.clamp(0.0, 100.0);
+
+      final reasons = <String>[];
+      if (hits.isEmpty) {
+        reasons.add(
+          coverageRatio < 0.15
+              ? 'No local hazards recorded (low coverage — do not assume road is hazard-free).'
+              : 'No recorded road hazards along observed segments.',
+        );
+      } else {
+        final severeCount = hits.where((h) => h.hazard.severity >= 20).length;
+        reasons.add(
+          severeCount > 0
+              ? '${hits.length} recorded hazard(s), including $severeCount high-severity.'
+              : '${hits.length} minor/moderate recorded hazard(s).',
+        );
+      }
+      if (weather.hasAnyForecast) {
+        reasons.add(weather.summary);
+      } else {
+        reasons.add('Weather forecast unavailable for expected travel window.');
+      }
+      if (extraMin >= 1.0) {
+        reasons.add('+${extraMin.round()} min (+${extraKm.toStringAsFixed(1)} km) vs fastest route.');
+      }
+
+      rawPlans.add((
+        route: route,
+        arrival: departureTime.add(
+          Duration(seconds: (route.estimatedDurationMinutes * 60.0).round()),
+        ),
+        hits: hits,
+        distMap: distMap,
+        weather: weather,
+        coverage: coverageRatio,
+        hazardPenalty: hazardPenalty,
+        weatherPenalty: weatherPenalty,
+        practicalityPenalty: practicalityPenalty,
+        coveragePenalty: coveragePenalty,
+        finalScore: finalScore,
+        extraMin: extraMin,
+        extraKm: extraKm,
+        reasons: reasons,
+      ));
+    }
+
+    // Pick recommended route: highest safety score (ties broken by shorter time)
+    var bestIdx = 0;
+    for (var i = 1; i < rawPlans.length; i++) {
+      final curr = rawPlans[i];
+      final best = rawPlans[bestIdx];
+      if (curr.finalScore > best.finalScore + 0.05 ||
+          ((curr.finalScore - best.finalScore).abs() <= 0.05 &&
+              curr.route.estimatedDurationMinutes < best.route.estimatedDurationMinutes)) {
+        bestIdx = i;
+      }
+    }
+
+    final bestPlan = rawPlans[bestIdx];
+    final fastestPlan = rawPlans.reduce(
+      (a, b) => a.route.estimatedDurationMinutes <= b.route.estimatedDurationMinutes ? a : b,
+    );
+
+    final result = <TripRoutePlan>[];
+    for (var i = 0; i < rawPlans.length; i++) {
+      final p = rawPlans[i];
+      final isBest = i == bestIdx;
+      final recReason = _buildRecommendationText(
+        plan: p,
+        isBest: isBest,
+        bestPlan: bestPlan,
+        fastestPlan: fastestPlan,
+        totalRoutes: rawPlans.length,
+      );
+      result.add(TripRoutePlan(
+        route: p.route,
+        departureTime: departureTime,
+        expectedArrivalTime: p.arrival,
+        matchedHazards: p.hits,
+        classDistribution: p.distMap,
+        weather: p.weather,
+        observedCoverageRatio: p.coverage,
+        hasLowCoverageWarning: p.coverage < 0.15,
+        scoreBreakdown: RouteScoreBreakdown(
+          safetyScore: p.finalScore,
+          band: config.bandForScore(p.finalScore),
+          hazardPenalty: p.hazardPenalty,
+          weatherPenalty: p.weatherPenalty,
+          practicalityPenalty: p.practicalityPenalty,
+          coveragePenalty: p.coveragePenalty,
+          reasons: p.reasons,
+        ),
+        isRecommended: isBest,
+        recommendationReason: recReason,
+        extraMinutesVsFastest: p.extraMin,
+        extraKmVsShortest: p.extraKm,
+      ));
+    }
+
+    // Return recommended route first, then remaining sorted by score descending
+    result.sort((a, b) {
+      if (a.isRecommended != b.isRecommended) return a.isRecommended ? -1 : 1;
+      return b.safetyScore.compareTo(a.safetyScore);
+    });
+    return result;
+  }
+
+  static String _buildRecommendationText({
+    required ({
+      RouteOption route,
+      DateTime arrival,
+      List<RouteHazardHit> hits,
+      Map<RoadHazardClass, int> distMap,
+      RouteWeatherSummary weather,
+      double coverage,
+      double hazardPenalty,
+      double weatherPenalty,
+      double practicalityPenalty,
+      double coveragePenalty,
+      double finalScore,
+      double extraMin,
+      double extraKm,
+      List<String> reasons,
+    }) plan,
+    required bool isBest,
+    required ({
+      RouteOption route,
+      DateTime arrival,
+      List<RouteHazardHit> hits,
+      Map<RoadHazardClass, int> distMap,
+      RouteWeatherSummary weather,
+      double coverage,
+      double hazardPenalty,
+      double weatherPenalty,
+      double practicalityPenalty,
+      double coveragePenalty,
+      double finalScore,
+      double extraMin,
+      double extraKm,
+      List<String> reasons,
+    }) bestPlan,
+    required ({
+      RouteOption route,
+      DateTime arrival,
+      List<RouteHazardHit> hits,
+      Map<RoadHazardClass, int> distMap,
+      RouteWeatherSummary weather,
+      double coverage,
+      double hazardPenalty,
+      double weatherPenalty,
+      double practicalityPenalty,
+      double coveragePenalty,
+      double finalScore,
+      double extraMin,
+      double extraKm,
+      List<String> reasons,
+    }) fastestPlan,
+    required int totalRoutes,
+  }) {
+    if (totalRoutes == 1) {
+      return plan.weather.hasAnyForecast
+          ? 'Only one route was returned by the provider; review weather and ${plan.hits.length} recorded hazard(s) before departing.'
+          : 'Only one route was returned by the provider; weather forecast was unavailable.';
+    }
+    if (!isBest) {
+      final scoreDiff = (bestPlan.finalScore - plan.finalScore).round();
+      return '${scoreDiff > 0 ? "$scoreDiff pts higher estimated risk" : "Slightly less favourable"} than ${bestPlan.route.name}.';
+    }
+    if (plan.route.routeId == fastestPlan.route.routeId) {
+      final parts = <String>[];
+      parts.add('fastest option');
+      if (plan.hits.isEmpty) {
+        parts.add(plan.coverage < 0.15 ? 'no locally recorded hazards (limited coverage)' : 'lowest hazard exposure');
+      } else {
+        parts.add('${plan.hits.length} recorded hazard(s)');
+      }
+      if (plan.weather.hasAnyForecast && plan.weather.averageRiskScore < 0.25) {
+        parts.add('favourable forecast weather');
+      }
+      return 'Recommended: ${parts.join(', ')}.';
+    }
+
+    final advantages = <String>[];
+    if (plan.hits.length < fastestPlan.hits.length) {
+      advantages.add('fewer recorded road hazards (${plan.hits.length} vs ${fastestPlan.hits.length})');
+    } else if (plan.hazardPenalty < fastestPlan.hazardPenalty - 2.0) {
+      advantages.add('lower hazard severity exposure');
+    }
+    if (plan.weather.hasAnyForecast &&
+        fastestPlan.weather.hasAnyForecast &&
+        plan.weatherPenalty < fastestPlan.weatherPenalty - 2.5) {
+      advantages.add('more favourable expected weather conditions');
+    }
+    final timeNote = plan.extraMin >= 1.0
+        ? 'with only ${plan.extraMin.round()} min additional travel time'
+        : 'with similar travel time';
+    if (advantages.isEmpty) {
+      return 'Recommended for the best overall safety and travel-time balance $timeNote.';
+    }
+    return 'Recommended because it has ${advantages.join(' and ')}, $timeNote.';
+  }
+
+  static List<RouteHazardHit> _matchHazardsDeduplicated(
+    List<LatLng> geometry,
+    List<HazardRecord> hazards,
+    DateTime evalNow,
+  ) {
+    final seen = <String>{};
+    final hits = <RouteHazardHit>[];
+    for (final h in hazards) {
+      if (seen.contains(h.dedupKey)) continue;
+      final minM = _minDistanceToPolylineMeters(
+        LatLng(h.estimatedHazardLat, h.estimatedHazardLon),
+        geometry,
+      );
+      final corridorRadius =
+          math.max(25.0, math.min(h.locationAccuracyMeters + 12.0, 45.0));
+      if (minM <= corridorRadius) {
+        seen.add(h.dedupKey);
+        hits.add(RouteHazardHit(
+          hazard: h,
+          distanceToRouteMeters: minM,
+          freshnessWeight: h.freshnessWeight(evalNow),
+        ));
+      }
+    }
+    return hits;
+  }
 
   Future<RouteQueryResult> recommendRoutes({
     required LatLng origin,
@@ -381,18 +921,46 @@ class RouteRecommendationService {
     );
   }
 
+  /// Computes true minimum perpendicular distance from [pt] to any polyline
+  /// segment in meters (so sparse highway segments never miss hazards between
+  /// consecutive vertices).
   static double _minDistanceToPolylineMeters(LatLng pt, List<LatLng> line) {
     if (line.isEmpty) return double.infinity;
-    var best = double.infinity;
-    for (final vertex in line) {
-      final d = HazardStore.haversineMeters(
+    if (line.length == 1) {
+      return HazardStore.haversineMeters(
         pt.latitude,
         pt.longitude,
-        vertex.latitude,
-        vertex.longitude,
+        line.first.latitude,
+        line.first.longitude,
       );
+    }
+    var best = double.infinity;
+    for (var i = 0; i < line.length - 1; i++) {
+      final d = _pointToSegmentMeters(pt, line[i], line[i + 1]);
       if (d < best) best = d;
     }
     return best;
+  }
+
+  static double _pointToSegmentMeters(LatLng p, LatLng a, LatLng b) {
+    const degToRad = math.pi / 180.0;
+    const metersPerLatDeg = 111320.0;
+    final refLatRad = ((a.latitude + b.latitude) * 0.5) * degToRad;
+    final metersPerLonDeg = metersPerLatDeg * math.cos(refLatRad).abs();
+
+    final ax = (a.longitude - p.longitude) * metersPerLonDeg;
+    final ay = (a.latitude - p.latitude) * metersPerLatDeg;
+    final bx = (b.longitude - p.longitude) * metersPerLonDeg;
+    final by = (b.latitude - p.latitude) * metersPerLatDeg;
+    final dx = bx - ax;
+    final dy = by - ay;
+    final lenSq = dx * dx + dy * dy;
+    if (lenSq <= 1e-6) {
+      return math.sqrt(ax * ax + ay * ay);
+    }
+    final t = (-(ax * dx + ay * dy) / lenSq).clamp(0.0, 1.0);
+    final cx = ax + t * dx;
+    final cy = ay + t * dy;
+    return math.sqrt(cx * cx + cy * cy);
   }
 }

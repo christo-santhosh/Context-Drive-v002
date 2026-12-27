@@ -18,6 +18,7 @@ import '../services/carla_camera_stream_service.dart';
 import '../services/road_hazard_detector_service.dart';
 import 'debug_settings_sheet.dart';
 import 'diagnostics_screen.dart';
+import 'plan_trip_screen.dart';
 import 'risk_dashboard_screen.dart';
 import 'road_map_screen.dart';
 import 'trip_history_screen.dart';
@@ -1095,11 +1096,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               builder: (context, appState, _) => _buildStateUI(appState),
             ),
           ),
-          if (_selectedTabIndex == 1) const RiskDashboardScreen(),
-          if (_selectedTabIndex == 2)
+          if (_selectedTabIndex == 1)
+            PlanTripScreen(
+              enableNetworkTiles: widget.enableMapNetworkTiles,
+              onStartDrive: () => setState(() => _selectedTabIndex = 0),
+            ),
+          if (_selectedTabIndex == 2) const RiskDashboardScreen(),
+          if (_selectedTabIndex == 3)
             RoadMapScreen(enableNetworkTiles: widget.enableMapNetworkTiles),
-          if (_selectedTabIndex == 3) const TripHistoryScreen(),
-          if (_selectedTabIndex == 4) const DiagnosticsScreen(),
+          if (_selectedTabIndex == 4) const TripHistoryScreen(),
+          if (_selectedTabIndex == 5) const DiagnosticsScreen(),
         ],
       ),
       bottomNavigationBar: Container(
@@ -1113,13 +1119,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           backgroundColor: const Color(0xFF0D121A),
           selectedItemColor: Colors.cyanAccent,
           unselectedItemColor: Colors.white54,
-          selectedFontSize: 11.5,
-          unselectedFontSize: 10.5,
+          selectedFontSize: 9.8,
+          unselectedFontSize: 9.0,
           items: const [
             BottomNavigationBarItem(
               icon: Icon(Icons.videocam_outlined),
               activeIcon: Icon(Icons.videocam),
               label: 'Live',
+            ),
+            BottomNavigationBarItem(
+              icon: Icon(Icons.alt_route_outlined),
+              activeIcon: Icon(Icons.alt_route),
+              label: 'Plan Trip',
             ),
             BottomNavigationBarItem(
               icon: Icon(Icons.analytics_outlined),

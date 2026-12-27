@@ -6,6 +6,7 @@ import 'package:sqflite/sqflite.dart';
 
 import '../models/context_vector.dart';
 import '../models/hazard_record.dart';
+import '../models/planned_trip.dart';
 import '../models/risk_event.dart';
 import '../models/road_hazard.dart';
 
@@ -42,7 +43,7 @@ class HazardStore {
     return factory.openDatabase(
       dbPath,
       options: OpenDatabaseOptions(
-        version: 2,
+        version: 3,
         onCreate: (db, _) async {
           await db.execute('''
             CREATE TABLE hazards (
@@ -123,6 +124,7 @@ class HazardStore {
               timestamp TEXT NOT NULL
             )
           ''');
+          await _createPlannedTripsTable(db);
         },
         onUpgrade: (db, oldVersion, newVersion) async {
           if (oldVersion < 2) {
@@ -141,8 +143,76 @@ class HazardStore {
               'CREATE INDEX IF NOT EXISTS idx_hazards_dedup ON hazards(dedup_key)',
             );
           }
+          if (oldVersion < 3) {
+            await _createPlannedTripsTable(db);
+          }
         },
       ),
+    );
+  }
+
+  Future<void> _createPlannedTripsTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS planned_trips (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        trip_id TEXT UNIQUE NOT NULL,
+        origin_json TEXT NOT NULL,
+        destination_json TEXT NOT NULL,
+        departure_time TEXT NOT NULL,
+        selected_route_id TEXT NOT NULL,
+        selected_route_name TEXT NOT NULL,
+        distance_km REAL NOT NULL,
+        duration_minutes REAL NOT NULL,
+        expected_arrival_time TEXT NOT NULL,
+        safety_score REAL NOT NULL,
+        risk_band_label TEXT NOT NULL,
+        hazard_count INTEGER NOT NULL DEFAULT 0,
+        weather_summary TEXT NOT NULL,
+        weather_complete INTEGER NOT NULL DEFAULT 0,
+        recommendation_reason TEXT NOT NULL,
+        analyzed_at TEXT NOT NULL,
+        hazard_classes_json TEXT NOT NULL DEFAULT '{}'
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_planned_trips_dep ON planned_trips(departure_time)',
+    );
+  }
+
+  /// Inserts or replaces a saved planned journey so users can revisit and refresh it.
+  Future<SavedPlannedTrip> savePlannedTrip(SavedPlannedTrip trip) async {
+    final db = await database;
+    final map = trip.toDbMap()..remove('id');
+    final existing = await db.query(
+      'planned_trips',
+      where: 'trip_id = ?',
+      whereArgs: [trip.tripId],
+      limit: 1,
+    );
+    if (existing.isNotEmpty) {
+      final id = existing.first['id'] as int;
+      await db.update('planned_trips', map, where: 'id = ?', whereArgs: [id]);
+      return SavedPlannedTrip.fromDbMap({...map, 'id': id});
+    }
+    final newId = await db.insert('planned_trips', map);
+    return SavedPlannedTrip.fromDbMap({...map, 'id': newId});
+  }
+
+  Future<List<SavedPlannedTrip>> fetchPlannedTrips() async {
+    final db = await database;
+    final rows = await db.query(
+      'planned_trips',
+      orderBy: 'departure_time DESC',
+    );
+    return rows.map(SavedPlannedTrip.fromDbMap).toList();
+  }
+
+  Future<int> deletePlannedTrip(String tripId) async {
+    final db = await database;
+    return db.delete(
+      'planned_trips',
+      where: 'trip_id = ?',
+      whereArgs: [tripId],
     );
   }
 
