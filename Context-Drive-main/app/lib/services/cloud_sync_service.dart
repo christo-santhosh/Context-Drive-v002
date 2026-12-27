@@ -87,6 +87,10 @@ class CloudSyncService extends ChangeNotifier {
   String get supabaseUrl => _runtimeUrl.isNotEmpty ? _runtimeUrl : _envUrl;
   String get supabaseAnonKey => _runtimeKey.isNotEmpty ? _runtimeKey : _envAnonKey;
   bool get isConfigured => supabaseUrl.isNotEmpty && supabaseAnonKey.isNotEmpty;
+  bool get hasRuntimeCredentials => _runtimeUrl.isNotEmpty && _runtimeKey.isNotEmpty;
+  bool get hasEnvCredentials => _envUrl.isNotEmpty && _envAnonKey.isNotEmpty;
+  String get credentialsSourceLabel =>
+      hasRuntimeCredentials ? 'Saved Key' : (hasEnvCredentials ? 'Build Key' : 'None');
   CloudSyncState get state => isConfigured ? _state : CloudSyncState.localOnly;
   String get statusMessage => _statusMessage;
   DateTime? get lastSyncedAt => _lastSyncedAt;

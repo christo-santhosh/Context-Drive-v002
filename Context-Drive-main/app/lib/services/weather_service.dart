@@ -54,9 +54,22 @@ class WeatherService {
 
   String get _apiKey => _runtimeApiKey.isNotEmpty ? _runtimeApiKey : _envApiKey;
   bool get isConfigured => _apiKey.isNotEmpty;
+  bool get hasRuntimeKey => _runtimeApiKey.isNotEmpty;
+  bool get hasEnvKey => _envApiKey.isNotEmpty;
+  String get keySourceLabel =>
+      hasRuntimeKey ? 'Saved Key' : (hasEnvKey ? 'Build Key' : 'None');
   String get apiKey => _apiKey;
   void setRuntimeApiKey(String key) {
     _runtimeApiKey = key.trim();
+    _nextRetryAt = null;
+    if (_runtimeApiKey.isNotEmpty) {
+      lastError = null;
+    }
+  }
+
+  void clearRuntimeApiKey() {
+    _runtimeApiKey = '';
+    _nextRetryAt = null;
   }
   WeatherCondition? get currentWeather => _cachedWeather;
 

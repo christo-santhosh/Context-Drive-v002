@@ -2,8 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../managers/risk_manager.dart';
 import '../models/context_vector.dart';
+import '../services/api_credentials_store.dart';
 import '../services/carla_demo_service.dart';
 import '../services/carla_camera_stream_service.dart';
+import '../services/cloud_sync_service.dart';
 import '../services/weather_service.dart';
 
 class DebugSettingsSheet extends StatefulWidget {
@@ -21,6 +23,9 @@ class _DebugSettingsSheetState extends State<DebugSettingsSheet> {
   bool? _isErratic;
   int? _speedLimit;
   bool _isRefreshingWeather = false;
+  bool _obscureWeatherKey = true;
+  bool _obscureSupabaseKey = true;
+  bool _savingApiKeys = false;
   late final TextEditingController _weatherKeyCtrl;
   late final TextEditingController _supabaseUrlCtrl;
   late final TextEditingController _supabaseKeyCtrl;
@@ -40,13 +45,15 @@ class _DebugSettingsSheetState extends State<DebugSettingsSheet> {
     _isErratic = riskManager.overrideIsErratic;
     _speedLimit = riskManager.overrideSpeedLimit ?? riskManager.configuredSpeedLimit;
     _weatherKeyCtrl = TextEditingController(
-      text: weatherService.isConfigured ? '(configured)' : '',
+      text: weatherService.hasRuntimeKey ? weatherService.apiKey : '',
     );
     _supabaseUrlCtrl = TextEditingController(
       text: riskManager.cloudSyncService.supabaseUrl,
     );
     _supabaseKeyCtrl = TextEditingController(
-      text: riskManager.cloudSyncService.supabaseAnonKey,
+      text: riskManager.cloudSyncService.hasRuntimeCredentials
+          ? riskManager.cloudSyncService.supabaseAnonKey
+          : '',
     );
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -630,59 +637,383 @@ class _DebugSettingsSheetState extends State<DebugSettingsSheet> {
                 ),
               ],
             ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: _weatherKeyCtrl,
-              style: const TextStyle(color: Colors.white, fontSize: 12),
-              decoration: const InputDecoration(
-                labelText: 'OpenWeather API Key (runtime optional)',
-                labelStyle: TextStyle(color: Colors.white54, fontSize: 12),
-                isDense: true,
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: _supabaseUrlCtrl,
-              style: const TextStyle(color: Colors.white, fontSize: 12),
-              decoration: const InputDecoration(
-                labelText: 'Supabase URL (runtime optional)',
-                labelStyle: TextStyle(color: Colors.white54, fontSize: 12),
-                isDense: true,
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: _supabaseKeyCtrl,
-              style: const TextStyle(color: Colors.white, fontSize: 12),
-              decoration: const InputDecoration(
-                labelText: 'Supabase Anon Key (runtime optional)',
-                labelStyle: TextStyle(color: Colors.white54, fontSize: 12),
-                isDense: true,
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 8),
-            OutlinedButton(
-              onPressed: () {
-                final wk = _weatherKeyCtrl.text.trim();
-                if (wk.isNotEmpty && wk != '(configured)') {
-                  weatherService.setRuntimeApiKey(wk);
-                }
-                rm.cloudSyncService.configure(
-                  url: _supabaseUrlCtrl.text.trim(),
-                  anonKey: _supabaseKeyCtrl.text.trim(),
-                );
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Runtime credentials updated in memory.')),
-                );
-              },
-              child: const Text('Save Runtime API Credentials'),
-            ),
+            const SizedBox(height: 14),
+            _buildApiKeysSection(rm, weatherService),
           ],
         );
       },
+    );
+  }
+
+  ApiCredentialsStore _credentialsStore(BuildContext context) {
+    try {
+      return context.read<ApiCredentialsStore>();
+    } catch (_) {
+      return ApiCredentialsStore();
+    }
+  }
+
+  Future<void> _persistCredentials(
+    BuildContext context, {
+    required WeatherService weatherService,
+    required RiskManager rm,
+    required String openWeatherKey,
+    required String supabaseUrl,
+    required String supabaseAnonKey,
+  }) async {
+    final store = _credentialsStore(context);
+    await store.save(StoredApiCredentials(
+      openWeatherApiKey: openWeatherKey,
+      supabaseUrl: supabaseUrl,
+      supabaseAnonKey: supabaseAnonKey,
+    ));
+  }
+
+  Widget _apiStatusBadge({
+    required bool isActive,
+    bool hasError = false,
+    String? activeLabel,
+  }) {
+    final color = hasError
+        ? Colors.amberAccent
+        : (isActive ? Colors.greenAccent : Colors.redAccent);
+    final label = hasError
+        ? 'ERROR'
+        : (isActive ? (activeLabel ?? 'ACTIVE') : 'NOT SET');
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.16),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: color.withValues(alpha: 0.7)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            hasError
+                ? Icons.error_outline
+                : (isActive ? Icons.check_circle_outline : Icons.cancel_outlined),
+            size: 12,
+            color: color,
+          ),
+          const SizedBox(width: 4),
+          Text(
+            label,
+            style: TextStyle(
+              color: color,
+              fontSize: 10.5,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 0.4,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildApiKeysSection(RiskManager rm, WeatherService weatherService) {
+    final cloud = rm.cloudSyncService;
+    final weatherActive = weatherService.isConfigured;
+    final weatherError = weatherActive && weatherService.lastError != null;
+    final supabaseActive = cloud.isConfigured;
+    final supabaseError = supabaseActive && cloud.state == CloudSyncState.error;
+
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: const Color(0xFF141A24),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.white12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Row(
+            children: [
+              Icon(Icons.vpn_key_outlined, color: Colors.cyanAccent, size: 19),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'API Keys & Services',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            'Keys saved here are stored locally on your device and applied immediately.',
+            style: TextStyle(color: Colors.white54, fontSize: 11.5),
+          ),
+          const Divider(color: Colors.white12, height: 18),
+
+          // OpenWeatherMap Card
+          Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  'OpenWeatherMap (Weather)',
+                  style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 13),
+                ),
+              ),
+              _apiStatusBadge(
+                isActive: weatherActive,
+                hasError: weatherError,
+                activeLabel: 'ACTIVE • ${weatherService.keySourceLabel}',
+              ),
+            ],
+          ),
+          if (weatherError) ...[
+            const SizedBox(height: 4),
+            Text(
+              weatherService.lastError!,
+              style: const TextStyle(color: Colors.amberAccent, fontSize: 11),
+            ),
+          ],
+          const SizedBox(height: 8),
+          TextField(
+            controller: _weatherKeyCtrl,
+            obscureText: _obscureWeatherKey,
+            style: const TextStyle(color: Colors.white, fontSize: 12.5),
+            decoration: InputDecoration(
+              labelText: weatherActive
+                  ? 'Replace OpenWeather API Key'
+                  : 'Enter OpenWeather API Key',
+              labelStyle: const TextStyle(color: Colors.white54, fontSize: 12),
+              isDense: true,
+              border: const OutlineInputBorder(),
+              suffixIcon: IconButton(
+                icon: Icon(
+                  _obscureWeatherKey ? Icons.visibility_off : Icons.visibility,
+                  size: 18,
+                  color: Colors.white54,
+                ),
+                onPressed: () => setState(() => _obscureWeatherKey = !_obscureWeatherKey),
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: _savingApiKeys
+                      ? null
+                      : () async {
+                          final key = _weatherKeyCtrl.text.trim();
+                          if (key.isEmpty) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(content: Text('Enter an OpenWeather API key first.')),
+                            );
+                            return;
+                          }
+                          setState(() => _savingApiKeys = true);
+                          try {
+                            weatherService.setRuntimeApiKey(key);
+                            await _persistCredentials(
+                              context,
+                              weatherService: weatherService,
+                              rm: rm,
+                              openWeatherKey: key,
+                              supabaseUrl: cloud.hasRuntimeCredentials ? cloud.supabaseUrl : '',
+                              supabaseAnonKey:
+                                  cloud.hasRuntimeCredentials ? cloud.supabaseAnonKey : '',
+                            );
+                            await rm.refreshLiveWeather();
+                            if (!mounted) return;
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  weatherService.lastError == null
+                                      ? 'OpenWeather API key saved and active.'
+                                      : 'Saved key, test failed: ${weatherService.lastError}',
+                                ),
+                              ),
+                            );
+                          } finally {
+                            if (mounted) setState(() => _savingApiKeys = false);
+                          }
+                        },
+                  icon: const Icon(Icons.save_outlined, size: 16),
+                  label: const Text('Save & Test Weather Key'),
+                ),
+              ),
+              if (weatherService.hasRuntimeKey) ...[
+                const SizedBox(width: 8),
+                TextButton(
+                  onPressed: _savingApiKeys
+                      ? null
+                      : () async {
+                          weatherService.clearRuntimeApiKey();
+                          _weatherKeyCtrl.clear();
+                          await _persistCredentials(
+                            context,
+                            weatherService: weatherService,
+                            rm: rm,
+                            openWeatherKey: '',
+                            supabaseUrl: cloud.hasRuntimeCredentials ? cloud.supabaseUrl : '',
+                            supabaseAnonKey:
+                                cloud.hasRuntimeCredentials ? cloud.supabaseAnonKey : '',
+                          );
+                          if (!mounted) return;
+                          setState(() {});
+                        },
+                  child: const Text('Clear', style: TextStyle(color: Colors.redAccent)),
+                ),
+              ],
+            ],
+          ),
+
+          const Divider(color: Colors.white12, height: 22),
+
+          // Supabase Community Sync Card
+          Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  'Supabase (Community Sync)',
+                  style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 13),
+                ),
+              ),
+              _apiStatusBadge(
+                isActive: supabaseActive,
+                hasError: supabaseError,
+                activeLabel: 'ACTIVE • ${cloud.credentialsSourceLabel}',
+              ),
+            ],
+          ),
+          if (supabaseError) ...[
+            const SizedBox(height: 4),
+            Text(
+              cloud.statusMessage,
+              style: const TextStyle(color: Colors.amberAccent, fontSize: 11),
+            ),
+          ],
+          const SizedBox(height: 8),
+          TextField(
+            controller: _supabaseUrlCtrl,
+            style: const TextStyle(color: Colors.white, fontSize: 12.5),
+            decoration: const InputDecoration(
+              labelText: 'Supabase Project URL',
+              hintText: 'https://your-project.supabase.co',
+              hintStyle: TextStyle(color: Colors.white24, fontSize: 12),
+              labelStyle: TextStyle(color: Colors.white54, fontSize: 12),
+              isDense: true,
+              border: OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _supabaseKeyCtrl,
+            obscureText: _obscureSupabaseKey,
+            style: const TextStyle(color: Colors.white, fontSize: 12.5),
+            decoration: InputDecoration(
+              labelText: supabaseActive
+                  ? 'Replace Supabase Anon Key'
+                  : 'Enter Supabase Anon Key',
+              labelStyle: const TextStyle(color: Colors.white54, fontSize: 12),
+              isDense: true,
+              border: const OutlineInputBorder(),
+              suffixIcon: IconButton(
+                icon: Icon(
+                  _obscureSupabaseKey ? Icons.visibility_off : Icons.visibility,
+                  size: 18,
+                  color: Colors.white54,
+                ),
+                onPressed: () => setState(() => _obscureSupabaseKey = !_obscureSupabaseKey),
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: _savingApiKeys
+                      ? null
+                      : () async {
+                          final url = _supabaseUrlCtrl.text.trim();
+                          final anonKey = _supabaseKeyCtrl.text.trim();
+                          if (url.isEmpty || anonKey.isEmpty) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('Enter both Supabase URL and Anon Key.'),
+                              ),
+                            );
+                            return;
+                          }
+                          setState(() => _savingApiKeys = true);
+                          try {
+                            cloud.configure(url: url, anonKey: anonKey);
+                            await _persistCredentials(
+                              context,
+                              weatherService: weatherService,
+                              rm: rm,
+                              openWeatherKey:
+                                  weatherService.hasRuntimeKey ? weatherService.apiKey : '',
+                              supabaseUrl: url,
+                              supabaseAnonKey: anonKey,
+                            );
+                            if (!mounted) return;
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(content: Text('Supabase credentials saved and active.')),
+                            );
+                          } finally {
+                            if (mounted) setState(() => _savingApiKeys = false);
+                          }
+                        },
+                  icon: const Icon(Icons.cloud_done_outlined, size: 16),
+                  label: const Text('Save Supabase Credentials'),
+                ),
+              ),
+              if (cloud.hasRuntimeCredentials) ...[
+                const SizedBox(width: 8),
+                TextButton(
+                  onPressed: _savingApiKeys
+                      ? null
+                      : () async {
+                          cloud.configure(url: '', anonKey: '');
+                          _supabaseUrlCtrl.clear();
+                          _supabaseKeyCtrl.clear();
+                          await _persistCredentials(
+                            context,
+                            weatherService: weatherService,
+                            rm: rm,
+                            openWeatherKey:
+                                weatherService.hasRuntimeKey ? weatherService.apiKey : '',
+                            supabaseUrl: '',
+                            supabaseAnonKey: '',
+                          );
+                          if (!mounted) return;
+                          setState(() {});
+                        },
+                  child: const Text('Clear', style: TextStyle(color: Colors.redAccent)),
+                ),
+              ],
+            ],
+          ),
+
+          const Divider(color: Colors.white12, height: 22),
+
+          // Free No-Key Services
+          Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  'OSRM Routing & OSM Speed Limits',
+                  style: TextStyle(color: Colors.white70, fontSize: 12),
+                ),
+              ),
+              _apiStatusBadge(isActive: true, activeLabel: 'ACTIVE • Free'),
+            ],
+          ),
+        ],
+      ),
     );
   }
 
