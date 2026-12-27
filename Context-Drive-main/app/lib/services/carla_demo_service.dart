@@ -219,11 +219,11 @@ class CarlaDemoService extends ChangeNotifier {
       final packetAgeMs = now.difference(_lastPacketReceivedAt!).inMilliseconds;
       if (packetAgeMs > staleThresholdMs) {
         _connectionStatus = CarlaConnectionStatus.disconnected;
-        _statusMessage = 'CARLA Disconnected (>${telemetryStaleThreshold.inSeconds}s timeout)';
+        _statusMessage = 'Virtual Disconnected (>${telemetryStaleThreshold.inSeconds}s timeout)';
       } else if (_lastSimProgressAt != null &&
           now.difference(_lastSimProgressAt!).inMilliseconds > staleThresholdMs) {
         _connectionStatus = CarlaConnectionStatus.paused;
-        _statusMessage = 'CARLA Paused (clock stopped)';
+        _statusMessage = 'Virtual Paused (clock stopped)';
       } else {
         _connectionStatus = CarlaConnectionStatus.active;
         _statusMessage =

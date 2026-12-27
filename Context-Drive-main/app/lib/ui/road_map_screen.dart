@@ -847,7 +847,7 @@ class _RoadMapScreenState extends State<RoadMapScreen> {
             color: Colors.orangeAccent.withValues(alpha: 0.14),
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
             child: const Text(
-              'No live GPS or CARLA coordinates yet — tap My Location, enable Demo Mode, or tap map.',
+              'No live GPS or Virtual coordinates yet — tap My Location, enable Demo Mode, or tap map.',
               style: TextStyle(color: Colors.orangeAccent, fontSize: 12),
             ),
           ),
@@ -1587,29 +1587,39 @@ class _RoadMapScreenState extends State<RoadMapScreen> {
     bool active = false,
     Color accent = Colors.cyanAccent,
   }) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-        decoration: BoxDecoration(
-          color: active ? accent.withValues(alpha: 0.16) : Colors.white.withValues(alpha: 0.06),
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(color: active ? accent : Colors.white24),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 15, color: active ? accent : Colors.white70),
-            const SizedBox(width: 5),
-            Text(
-              label,
-              style: TextStyle(
-                color: active ? accent : Colors.white,
-                fontSize: 11.5,
-                fontWeight: FontWeight.w500,
-              ),
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(20),
+        child: Container(
+          height: 36,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          decoration: BoxDecoration(
+            color: active
+                ? accent.withValues(alpha: 0.20)
+                : const Color(0xFF1A212E),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(
+              color: active ? accent : Colors.white24,
+              width: active ? 1.3 : 1.0,
             ),
-          ],
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 16, color: active ? accent : Colors.white70),
+              const SizedBox(width: 6),
+              Text(
+                label,
+                style: TextStyle(
+                  color: active ? accent : Colors.white,
+                  fontSize: 12,
+                  fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -1621,21 +1631,27 @@ class _RoadMapScreenState extends State<RoadMapScreen> {
     required bool selected,
     required VoidCallback onTap,
   }) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-        decoration: BoxDecoration(
-          color: selected ? color.withValues(alpha: 0.18) : Colors.transparent,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: selected ? color : Colors.white24),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            color: selected ? color : Colors.white38,
-            fontSize: 10.5,
-            fontWeight: FontWeight.w600,
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(16),
+        child: Container(
+          height: 30,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: selected ? color.withValues(alpha: 0.18) : const Color(0xFF151B24),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: selected ? color : Colors.white24),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              color: selected ? color : Colors.white38,
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+            ),
           ),
         ),
       ),

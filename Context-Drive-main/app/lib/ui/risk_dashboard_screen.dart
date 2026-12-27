@@ -21,6 +21,17 @@ class RiskDashboardScreen extends StatelessWidget {
         final road = riskManager.latestRoadAssessment;
         final sensor = riskManager.latestSensorSnapshot;
         final levelColor = _riskColor(assessment.level);
+        final cleanWhat = (assessment.isStale ||
+                assessment.primaryReason == 'CARLA telemetry unavailable' ||
+                assessment.whatHappened
+                    .toLowerCase()
+                    .contains('telemetry is paused or disconnected'))
+            ? 'Road monitoring active — awaiting live inputs.'
+            : assessment.whatHappened;
+        final cleanRec = (assessment.isStale ||
+                assessment.primaryReason == 'CARLA telemetry unavailable')
+            ? 'Keep eyes on the road and drive safely.'
+            : assessment.recommendation;
 
         return ListView(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
@@ -29,9 +40,23 @@ class RiskDashboardScreen extends StatelessWidget {
             Container(
               padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
-                color: const Color(0xFF141820),
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [
+                    Color.lerp(const Color(0xFF161C26), levelColor, 0.14)!,
+                    const Color(0xFF10151E),
+                  ],
+                ),
                 borderRadius: BorderRadius.circular(18),
-                border: Border.all(color: levelColor.withValues(alpha: 0.65), width: 1.5),
+                border: Border.all(color: levelColor.withValues(alpha: 0.65), width: 1.4),
+                boxShadow: [
+                  BoxShadow(
+                    color: levelColor.withValues(alpha: 0.12),
+                    blurRadius: 16,
+                    offset: const Offset(0, 6),
+                  ),
+                ],
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -60,10 +85,10 @@ class RiskDashboardScreen extends StatelessWidget {
                         ),
                       ),
                       Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
                         decoration: BoxDecoration(
                           color: Colors.white10,
-                          borderRadius: BorderRadius.circular(8),
+                          borderRadius: BorderRadius.circular(10),
                         ),
                         child: Text(
                           _modeLabel(riskManager.evaluationMode),
@@ -72,26 +97,22 @@ class RiskDashboardScreen extends StatelessWidget {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 10),
+                  const SizedBox(height: 12),
                   Text(
-                    assessment.whatHappened,
+                    cleanWhat,
                     style: const TextStyle(
                       color: Colors.white,
                       fontSize: 16,
-                      fontWeight: FontWeight.w600,
+                      fontWeight: FontWeight.w700,
                     ),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    assessment.whyExplanation,
-                    style: const TextStyle(color: Colors.white70, fontSize: 13),
                   ),
                   const SizedBox(height: 8),
                   Container(
                     padding: const EdgeInsets.all(10),
                     decoration: BoxDecoration(
-                      color: levelColor.withValues(alpha: 0.10),
-                      borderRadius: BorderRadius.circular(10),
+                      color: levelColor.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: levelColor.withValues(alpha: 0.25)),
                     ),
                     child: Row(
                       children: [
@@ -99,7 +120,7 @@ class RiskDashboardScreen extends StatelessWidget {
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
-                            assessment.recommendation,
+                            cleanRec,
                             style: TextStyle(
                               color: levelColor,
                               fontWeight: FontWeight.w600,
@@ -116,7 +137,7 @@ class RiskDashboardScreen extends StatelessWidget {
 
             const SizedBox(height: 14),
 
-            // 2. Dual-Domain Cards: Traffic Risk (TempoRisk) + Road Safety (RoadGuard)
+            // 2. Dual-Domain Cards: Traffic Risk + Road Safety
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -132,65 +153,7 @@ class RiskDashboardScreen extends StatelessWidget {
 
             const SizedBox(height: 14),
 
-            // 3. TempoRisk Explainable Temporal Memory Breakdown
-            _sectionCard(
-              title: 'Temporal Collision Memory (TempoRisk)',
-              icon: Icons.timeline,
-              accent: Colors.cyanAccent,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Wrap(
-                    spacing: 12,
-                    runSpacing: 6,
-                    children: [
-                      _statPill('Tracks', '${tempo.sceneState.objectCount}'),
-                      _statPill('In Corridor', '${tempo.sceneState.corridorObjectCount}'),
-                      _statPill('Hypothesis', '${tempo.sceneState.warningHypothesis} (${tempo.sceneState.warningAge}f)'),
-                      _statPill('Threshold', tempo.sceneState.calibratedThreshold.toStringAsFixed(2)),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    'Geometric Mean: ${tempo.maxRisk.toStringAsFixed(2)}  •  '
-                    'Additive: ${tempo.maxAdditiveScore.toStringAsFixed(2)}  •  '
-                    'EMA: ${tempo.maxEmaScore.toStringAsFixed(2)}  •  '
-                    'Frame-Only: ${tempo.maxFrameOnlyScore.toStringAsFixed(2)}',
-                    style: const TextStyle(color: Colors.white60, fontSize: 11.5),
-                  ),
-                  if (tempo.explanation != null) ...[
-                    const SizedBox(height: 8),
-                    Container(
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: Colors.cyanAccent.withValues(alpha: 0.08),
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: Colors.cyanAccent.withValues(alpha: 0.3)),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            tempo.explanation!.summary,
-                            style: const TextStyle(color: Colors.white, fontSize: 12.5),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            'Norm closure: ${tempo.explanation!.closureRateNormalizedPerSec.toStringAsFixed(2)}/s  •  '
-                            'Det. conf: ${(tempo.explanation!.meanConfidence * 100).toStringAsFixed(0)}%',
-                            style: const TextStyle(color: Colors.white60, fontSize: 11),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-
-            const SizedBox(height: 14),
-
-            // 4. Smartphone IMU & Motion Analytics + Mount Calibration
+            // 3. Smartphone IMU & Motion Analytics + Mount Calibration
             _sectionCard(
               title: 'IMU Sensor & Mount Calibration',
               icon: Icons.sensors,
@@ -352,7 +315,11 @@ class RiskDashboardScreen extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: const Color(0xFF141820),
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFF161C26), Color(0xFF11161F)],
+        ),
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: Colors.white12),
       ),
@@ -403,7 +370,11 @@ class RiskDashboardScreen extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: const Color(0xFF141820),
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFF161C26), Color(0xFF11161F)],
+        ),
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: Colors.white12),
       ),
@@ -458,7 +429,11 @@ class RiskDashboardScreen extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: const Color(0xFF141820),
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFF161C26), Color(0xFF11161F)],
+        ),
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: Colors.white12),
       ),

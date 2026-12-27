@@ -214,9 +214,11 @@ void main() {
       expect(find.text('Day'), findsOneWidget);
       // No duplicate pills exist
       expect(find.text('Night'), findsNothing);
-      // Telemetry metrics are rendered inside with no overflow
-      expect(find.text('0 veh'), findsOneWidget);
-      expect(find.text('Closing: NO'), findsOneWidget);
+      // Telemetry tray clutter, stale badges, and CARLA labels are removed
+      expect(find.text('0 veh'), findsNothing);
+      expect(find.text('Closing: NO'), findsNothing);
+      expect(find.text('STALE'), findsNothing);
+      expect(find.textContaining('CARLA'), findsNothing);
       expect(tester.takeException(), isNull);
     });
 

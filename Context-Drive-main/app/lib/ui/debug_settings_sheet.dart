@@ -138,8 +138,8 @@ class _DebugSettingsSheetState extends State<DebugSettingsSheet> {
             ),
             const SizedBox(height: 16),
             const Text(
-              'These overrides work in both Real and CARLA mode.\n'
-              'Use as a backup if the CARLA connection fails.',
+              'These overrides work in both Real and Virtual mode.\n'
+              'Use as a backup if the Virtual connection fails.',
               style: TextStyle(color: Colors.white38, fontSize: 12),
             ),
             const SizedBox(height: 16),
@@ -160,7 +160,7 @@ class _DebugSettingsSheetState extends State<DebugSettingsSheet> {
               },
             ),
             if (_speed == null)
-              const Text('Speed is coming from real GPS / CARLA', style: TextStyle(color: Colors.grey, fontSize: 12)),
+              const Text('Speed is coming from real GPS / Virtual', style: TextStyle(color: Colors.grey, fontSize: 12)),
             
             const SizedBox(height: 16),
             
@@ -388,7 +388,7 @@ class _DebugSettingsSheetState extends State<DebugSettingsSheet> {
                     ),
                     const SizedBox(width: 12),
                     const Text(
-                      'CARLA Demo Mode',
+                      'Virtual Demo Mode',
                       style: TextStyle(
                         color: Colors.white,
                         fontSize: 20,
@@ -449,7 +449,7 @@ class _DebugSettingsSheetState extends State<DebugSettingsSheet> {
                     ),
                     const SizedBox(height: 8),
                     const Text(
-                      'CARLA Python script should POST to:\n'
+                      'Demo Studio telemetry should POST to:\n'
                       'http://<phone-ip>:8080/telemetry',
                       style: TextStyle(
                         color: Colors.white38,
@@ -474,7 +474,7 @@ class _DebugSettingsSheetState extends State<DebugSettingsSheet> {
                     break;
                   case CarlaStreamStatus.stale:
                     statusColor = Colors.amberAccent;
-                    statusLabel = '▲ Stream Stale (>1s)';
+                    statusLabel = '○ Stream Paused';
                     break;
                   case CarlaStreamStatus.listening:
                     statusColor = Colors.blueAccent;
@@ -514,7 +514,7 @@ class _DebugSettingsSheetState extends State<DebugSettingsSheet> {
                               const Icon(Icons.videocam, color: Colors.cyanAccent, size: 18),
                               const SizedBox(width: 8),
                               const Text(
-                                'CARLA Virtual Camera (USB)',
+                                'Virtual Camera (USB)',
                                 style: TextStyle(
                                   color: Colors.white,
                                   fontWeight: FontWeight.bold,

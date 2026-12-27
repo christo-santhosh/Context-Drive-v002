@@ -529,11 +529,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Widget _buildCameraFeed() {
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(24),
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
+    return Container(
+      decoration: BoxDecoration(
+        color: Colors.black,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: Colors.white12, width: 1.2),
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(19),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
           Offstage(
             offstage: _perceptionSource != PerceptionSource.phoneCamera,
             child: _buildPhysicalCameraFeed(),
@@ -583,26 +589,52 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               selector: (_, rm) => rm.overlayMode,
               builder: (context, mode, _) {
                 final isDiag = mode == OverlayMode.diagnostics;
-                return GestureDetector(
-                  onTap: () {
-                    context.read<RiskManager>().overlayMode =
-                        isDiag ? OverlayMode.driver : OverlayMode.diagnostics;
-                  },
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.55),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(
-                        color: isDiag ? Colors.cyanAccent : Colors.white24,
-                      ),
-                    ),
-                    child: Text(
-                      isDiag ? 'DIAG' : 'DRIVER',
-                      style: TextStyle(
-                        color: isDiag ? Colors.cyanAccent : Colors.white70,
-                        fontSize: 10,
-                        fontWeight: FontWeight.bold,
+                return Tooltip(
+                  message: isDiag
+                      ? 'Diagnostics Overlay: shows track IDs, confidence & ROI guides (Tap for Driver view)'
+                      : 'Driver Overlay: clean hazard boxes only (Tap for Diagnostics view)',
+                  child: Material(
+                    color: Colors.transparent,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(16),
+                      onTap: () {
+                        context.read<RiskManager>().overlayMode =
+                            isDiag ? OverlayMode.driver : OverlayMode.diagnostics;
+                      },
+                      child: Container(
+                        height: 30,
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        decoration: BoxDecoration(
+                          color: isDiag
+                              ? Colors.cyanAccent.withValues(alpha: 0.18)
+                              : Colors.black.withValues(alpha: 0.62),
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(
+                            color: isDiag ? Colors.cyanAccent : Colors.white24,
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              isDiag
+                                  ? Icons.tune_rounded
+                                  : Icons.visibility_outlined,
+                              size: 13,
+                              color: isDiag ? Colors.cyanAccent : Colors.white70,
+                            ),
+                            const SizedBox(width: 5),
+                            Text(
+                              isDiag ? 'DIAG' : 'DRIVER',
+                              style: TextStyle(
+                                color: isDiag ? Colors.cyanAccent : Colors.white,
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: 0.5,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
@@ -610,7 +642,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               },
             ),
           ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -745,8 +778,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     const SizedBox(height: 10),
                     Text(
                       status == CarlaStreamStatus.listening
-                          ? 'WAITING FOR CARLA CAMERA STREAM'
-                          : 'CARLA CAMERA DISCONNECTED',
+                          ? 'WAITING FOR VIRTUAL CAMERA STREAM'
+                          : 'VIRTUAL CAMERA DISCONNECTED',
                       textAlign: TextAlign.center,
                       style: const TextStyle(
                         color: Colors.white,
@@ -830,33 +863,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ),
                 ),
               ),
-              if (status == CarlaStreamStatus.stale)
-              Positioned(
-                top: 12,
-                left: 12,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: Colors.redAccent.withValues(alpha: 0.85),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(Icons.warning_amber, size: 14, color: Colors.white),
-                      const SizedBox(width: 4),
-                      Text(
-                        'CARLA CAMERA DATA STALE (>${CarlaCameraStreamService.cameraStaleThreshold.inSeconds}s)',
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 11,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
             ],
           ),
         );
@@ -868,61 +874,68 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
+        backgroundColor: const Color(0xFF0D121A),
+        elevation: 0,
         title: const Text(
           'ContextDrive',
-          style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+          style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800, letterSpacing: -0.2),
         ),
-        titleSpacing: 16,
+        titleSpacing: 14,
         actions: [
           // ── Perception Source Selector ──
-          IconButton(
-            padding: const EdgeInsets.symmetric(horizontal: 4),
-            constraints: const BoxConstraints(),
-            tooltip: _perceptionSource == PerceptionSource.phoneCamera
-                ? 'Perception: Phone Camera (Tap to switch to CARLA Stream)'
-                : 'Perception: CARLA Virtual Camera (Tap to switch to Phone)',
-            icon: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              decoration: BoxDecoration(
-                color: _perceptionSource == PerceptionSource.phoneCamera
-                    ? Colors.white.withValues(alpha: 0.05)
-                    : Colors.cyanAccent.withValues(alpha: 0.2),
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(
-                  color: _perceptionSource == PerceptionSource.phoneCamera
-                      ? Colors.white24
-                      : Colors.cyanAccent,
-                ),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    _perceptionSource == PerceptionSource.phoneCamera
-                        ? Icons.camera_alt_outlined
-                        : Icons.videocam,
-                    size: 14,
+          Tooltip(
+            message: _perceptionSource == PerceptionSource.phoneCamera
+                ? 'Perception: Phone Camera (Tap to switch to Virtual Stream)'
+                : 'Perception: Virtual Camera (Tap to switch to Phone)',
+            child: Material(
+              color: Colors.transparent,
+              child: InkWell(
+                onTap: _togglePerceptionSource,
+                borderRadius: BorderRadius.circular(18),
+                child: Container(
+                  height: 34,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  decoration: BoxDecoration(
                     color: _perceptionSource == PerceptionSource.phoneCamera
-                        ? Colors.white70
-                        : Colors.cyanAccent,
-                  ),
-                  const SizedBox(width: 4),
-                  Text(
-                    _perceptionSource == PerceptionSource.phoneCamera ? 'PHONE' : 'CARLA',
-                    style: TextStyle(
-                      fontSize: 10,
-                      fontWeight: FontWeight.bold,
+                        ? const Color(0xFF1A202C)
+                        : Colors.cyanAccent.withValues(alpha: 0.18),
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(
                       color: _perceptionSource == PerceptionSource.phoneCamera
-                          ? Colors.white70
+                          ? Colors.white24
                           : Colors.cyanAccent,
                     ),
                   ),
-                ],
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        _perceptionSource == PerceptionSource.phoneCamera
+                            ? Icons.camera_alt_outlined
+                            : Icons.videocam,
+                        size: 14,
+                        color: _perceptionSource == PerceptionSource.phoneCamera
+                            ? Colors.white70
+                            : Colors.cyanAccent,
+                      ),
+                      const SizedBox(width: 5),
+                      Text(
+                        _perceptionSource == PerceptionSource.phoneCamera ? 'PHONE' : 'VIRTUAL',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: _perceptionSource == PerceptionSource.phoneCamera
+                              ? Colors.white
+                              : Colors.cyanAccent,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ),
             ),
-            onPressed: _togglePerceptionSource,
           ),
-          const SizedBox(width: 4),
+          const SizedBox(width: 6),
           Consumer2<CarlaDemoService, CarlaCameraStreamService>(
             builder: (context, carla, camStream, _) {
               final hasLiveVideoStream =
@@ -942,99 +955,134 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   badgeBorder = Colors.cyanAccent;
                   badgeText = Colors.cyanAccent;
                   badgeIcon = Icons.videocam;
-                  badgeLabel = 'VIDEO ONLY';
+                  badgeLabel = 'VIRTUAL';
                 } else {
-                  badgeBg = Colors.white.withValues(alpha: 0.05);
+                  badgeBg = const Color(0xFF1A202C);
                   badgeBorder = Colors.white24;
-                  badgeText = Colors.white60;
+                  badgeText = Colors.white70;
                   badgeIcon = Icons.directions_car_outlined;
                   badgeLabel = 'PHYSICAL';
                 }
               } else {
                 switch (carla.connectionStatus) {
                   case CarlaConnectionStatus.active:
-                    badgeBg = Colors.blueAccent.withValues(alpha: 0.2);
+                    badgeBg = Colors.blueAccent.withValues(alpha: 0.22);
                     badgeBorder = Colors.blueAccent;
                     badgeText = Colors.lightBlueAccent;
                     badgeIcon = Icons.cloud_done;
-                    badgeLabel = 'CARLA ACTIVE (${carla.packetsReceived})';
+                    badgeLabel = 'VIRTUAL (${carla.packetsReceived})';
                     break;
                   case CarlaConnectionStatus.paused:
                     badgeBg = Colors.amber.withValues(alpha: 0.2);
                     badgeBorder = Colors.amber;
                     badgeText = Colors.amberAccent;
                     badgeIcon = Icons.pause_circle_outline;
-                    badgeLabel = hasLiveVideoStream ? 'VIDEO (TEL PAUSED)' : 'CARLA PAUSED';
+                    badgeLabel = hasLiveVideoStream ? 'VIRTUAL VIDEO' : 'VIRTUAL PAUSED';
                     break;
                   case CarlaConnectionStatus.disconnected:
                     badgeBg = (hasLiveVideoStream ? Colors.amber : Colors.redAccent).withValues(alpha: 0.2);
                     badgeBorder = hasLiveVideoStream ? Colors.amber : Colors.redAccent;
                     badgeText = hasLiveVideoStream ? Colors.amberAccent : Colors.redAccent;
                     badgeIcon = hasLiveVideoStream ? Icons.videocam : Icons.cloud_off;
-                    badgeLabel = hasLiveVideoStream ? 'VIDEO (NO TEL)' : 'CARLA DISCONNECTED';
+                    badgeLabel = hasLiveVideoStream ? 'VIRTUAL VIDEO' : 'VIRTUAL OFFLINE';
                     break;
                   case CarlaConnectionStatus.listening:
-                    badgeBg = (hasLiveVideoStream ? Colors.cyanAccent : Colors.white).withValues(alpha: hasLiveVideoStream ? 0.16 : 0.1);
+                    badgeBg = (hasLiveVideoStream ? Colors.cyanAccent : Colors.white).withValues(alpha: hasLiveVideoStream ? 0.16 : 0.08);
                     badgeBorder = hasLiveVideoStream ? Colors.cyanAccent : Colors.white30;
                     badgeText = hasLiveVideoStream ? Colors.cyanAccent : Colors.white70;
                     badgeIcon = hasLiveVideoStream ? Icons.videocam : Icons.hourglass_empty;
-                    badgeLabel = hasLiveVideoStream ? 'VIDEO ONLY' : 'CARLA WAITING';
+                    badgeLabel = hasLiveVideoStream ? 'VIRTUAL VIDEO' : 'VIRTUAL WAIT';
                     break;
                   case CarlaConnectionStatus.idle:
-                    badgeBg = Colors.white.withValues(alpha: 0.05);
+                    badgeBg = const Color(0xFF1A202C);
                     badgeBorder = Colors.white24;
-                    badgeText = Colors.white54;
+                    badgeText = Colors.white60;
                     badgeIcon = Icons.cloud_off;
-                    badgeLabel = 'CARLA IDLE';
+                    badgeLabel = 'VIRTUAL IDLE';
                     break;
                 }
               }
 
-              return TextButton.icon(
-                style: TextButton.styleFrom(
-                  backgroundColor: badgeBg,
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16),
-                    side: BorderSide(color: badgeBorder),
+              return Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  onTap: () {
+                    if (carla.isRunning) {
+                      carla.stop();
+                    } else {
+                      carla.start();
+                    }
+                  },
+                  borderRadius: BorderRadius.circular(18),
+                  child: Container(
+                    height: 34,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    decoration: BoxDecoration(
+                      color: badgeBg,
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(color: badgeBorder),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(badgeIcon, size: 14, color: badgeText),
+                        const SizedBox(width: 5),
+                        Text(
+                          badgeLabel,
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: badgeText,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
-                icon: Icon(badgeIcon, size: 16, color: badgeText),
-                label: Text(
-                  badgeLabel,
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.bold,
-                    color: badgeText,
-                  ),
-                ),
-                onPressed: () {
-                  if (carla.isRunning) {
-                    carla.stop();
-                  } else {
-                    carla.start();
-                  }
-                },
               );
             },
           ),
-          const SizedBox(width: 8),
-          IconButton(
-            tooltip: 'Debug Settings',
-            icon: const Icon(Icons.bug_report),
-            onPressed: () {
-              showModalBottomSheet(
-                context: context,
-                backgroundColor: Colors.transparent,
-                isScrollControlled: true,
-                builder: (context) => const DebugSettingsSheet(),
-              );
-            },
+          const SizedBox(width: 6),
+          Container(
+            width: 34,
+            height: 34,
+            decoration: BoxDecoration(
+              color: const Color(0xFF1A202C),
+              shape: BoxShape.circle,
+              border: Border.all(color: Colors.white12),
+            ),
+            child: IconButton(
+              padding: EdgeInsets.zero,
+              iconSize: 18,
+              tooltip: 'Settings',
+              icon: const Icon(Icons.tune_rounded, color: Colors.white70),
+              onPressed: () {
+                showModalBottomSheet(
+                  context: context,
+                  backgroundColor: Colors.transparent,
+                  isScrollControlled: true,
+                  builder: (context) => const DebugSettingsSheet(),
+                );
+              },
+            ),
           ),
-          IconButton(
-            tooltip: 'Recent risk alerts',
-            icon: const Icon(Icons.history_rounded),
-            onPressed: _showRecentAlerts,
+          const SizedBox(width: 6),
+          Container(
+            width: 34,
+            height: 34,
+            margin: const EdgeInsets.only(right: 10),
+            decoration: BoxDecoration(
+              color: const Color(0xFF1A202C),
+              shape: BoxShape.circle,
+              border: Border.all(color: Colors.white12),
+            ),
+            child: IconButton(
+              padding: EdgeInsets.zero,
+              iconSize: 18,
+              tooltip: 'Recent risk alerts',
+              icon: const Icon(Icons.history_rounded, color: Colors.white70),
+              onPressed: _showRecentAlerts,
+            ),
           ),
         ],
       ),
@@ -1054,37 +1102,46 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           if (_selectedTabIndex == 4) const DiagnosticsScreen(),
         ],
       ),
-      bottomNavigationBar: BottomNavigationBar(
-        currentIndex: _selectedTabIndex,
-        onTap: (idx) => setState(() => _selectedTabIndex = idx),
-        type: BottomNavigationBarType.fixed,
-        backgroundColor: const Color(0xFF12151C),
-        selectedItemColor: Colors.cyanAccent,
-        unselectedItemColor: Colors.white54,
-        selectedFontSize: 11,
-        unselectedFontSize: 10.5,
-        items: const [
-          BottomNavigationBarItem(
-            icon: Icon(Icons.videocam_outlined),
-            label: 'Live',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.analytics_outlined),
-            label: 'Dashboard',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.map_outlined),
-            label: 'Road Map',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.history),
-            label: 'History',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.speed),
-            label: 'Diagnostics',
-          ),
-        ],
+      bottomNavigationBar: Container(
+        decoration: const BoxDecoration(
+          border: Border(top: BorderSide(color: Colors.white12, width: 0.8)),
+        ),
+        child: BottomNavigationBar(
+          currentIndex: _selectedTabIndex,
+          onTap: (idx) => setState(() => _selectedTabIndex = idx),
+          type: BottomNavigationBarType.fixed,
+          backgroundColor: const Color(0xFF0D121A),
+          selectedItemColor: Colors.cyanAccent,
+          unselectedItemColor: Colors.white54,
+          selectedFontSize: 11.5,
+          unselectedFontSize: 10.5,
+          items: const [
+            BottomNavigationBarItem(
+              icon: Icon(Icons.videocam_outlined),
+              activeIcon: Icon(Icons.videocam),
+              label: 'Live',
+            ),
+            BottomNavigationBarItem(
+              icon: Icon(Icons.analytics_outlined),
+              activeIcon: Icon(Icons.analytics),
+              label: 'Dashboard',
+            ),
+            BottomNavigationBarItem(
+              icon: Icon(Icons.map_outlined),
+              activeIcon: Icon(Icons.map),
+              label: 'Road Map',
+            ),
+            BottomNavigationBarItem(
+              icon: Icon(Icons.history),
+              label: 'History',
+            ),
+            BottomNavigationBarItem(
+              icon: Icon(Icons.speed_outlined),
+              activeIcon: Icon(Icons.speed),
+              label: 'Diagnostics',
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1156,12 +1213,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         }
 
         return Container(
-          height: isLandscape ? 48 : 56,
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+          height: isLandscape ? 50 : 58,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
           decoration: BoxDecoration(
-            color: const Color(0xFF161618),
+            gradient: const LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [Color(0xFF18202D), Color(0xFF10151E)],
+            ),
             borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: Colors.white10),
+            border: Border.all(color: Colors.white12),
           ),
           child: Row(
             children: [
@@ -1172,6 +1233,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   fontSize: isLandscape ? 26 : 32,
                   fontWeight: FontWeight.w900,
                   letterSpacing: -1,
+                  fontFeatures: const [FontFeature.tabularFigures()],
                 ),
               ),
               const SizedBox(width: 4),
@@ -1222,34 +1284,28 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  Widget _telemetryChip(IconData icon, String text) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(icon, color: Colors.white54, size: 12),
-        const SizedBox(width: 3),
-        Text(
-          text,
-          style: const TextStyle(color: Colors.white70, fontSize: 11, fontWeight: FontWeight.w600),
-        ),
-      ],
-    );
-  }
-
   Widget _buildGlassPill({required IconData icon, required String text, required bool isLandscape}) {
     return Container(
-      padding: EdgeInsets.symmetric(horizontal: isLandscape ? 6 : 8, vertical: isLandscape ? 4 : 6),
+      height: isLandscape ? 28 : 32,
+      padding: EdgeInsets.symmetric(horizontal: isLandscape ? 8 : 10),
       decoration: BoxDecoration(
-        color: const Color(0xFF161618),
+        color: const Color(0xFF1E2634),
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.white10),
+        border: Border.all(color: Colors.white12),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, color: Colors.blueAccent, size: isLandscape ? 12 : 14),
-          const SizedBox(width: 4),
-          Text(text, style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600, fontSize: isLandscape ? 10 : 11)),
+          Icon(icon, color: Colors.cyanAccent, size: isLandscape ? 13 : 14),
+          const SizedBox(width: 5),
+          Text(
+            text,
+            style: TextStyle(
+              color: Colors.white,
+              fontWeight: FontWeight.w600,
+              fontSize: isLandscape ? 10.5 : 11.5,
+            ),
+          ),
         ],
       ),
     );
@@ -1257,22 +1313,28 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Widget _buildVoiceControl(RiskManager riskManager, bool isLandscape) {
     final enabled = riskManager.voiceAlertsEnabled;
+    final btnSize = isLandscape ? 30.0 : 34.0;
     return Tooltip(
       message: enabled ? 'Voice alerts on' : 'Voice alerts off',
       child: Container(
+        width: btnSize,
+        height: btnSize,
         decoration: BoxDecoration(
-          color: const Color(0xFF161618),
-          borderRadius: BorderRadius.circular(20),
+          color: enabled
+              ? Colors.cyanAccent.withValues(alpha: 0.16)
+              : const Color(0xFF1E2634),
+          shape: BoxShape.circle,
           border: Border.all(
-            color: enabled ? Colors.blueAccent.withValues(alpha: 0.7) : Colors.white10,
+            color: enabled ? Colors.cyanAccent.withValues(alpha: 0.7) : Colors.white12,
           ),
         ),
         child: IconButton(
-          visualDensity: VisualDensity.compact,
+          padding: EdgeInsets.zero,
+          iconSize: isLandscape ? 16 : 18,
           onPressed: () => riskManager.setVoiceAlertsEnabled(!enabled),
           icon: Icon(
             enabled ? Icons.volume_up_rounded : Icons.volume_off_rounded,
-            color: enabled ? Colors.blueAccent : Colors.white54,
+            color: enabled ? Colors.cyanAccent : Colors.white54,
             size: isLandscape ? 18 : 22,
           ),
         ),
@@ -1396,226 +1458,170 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         builder: (context, state, child) {
           final riskManager = context.read<RiskManager>();
           final assessment = state.assessment;
-          final ctx = riskManager.contextVector;
-        final vehicleProximity = ctx.closestVehicleDistance < 0.2
-            ? 'Very near'
-            : ctx.closestVehicleDistance < 0.5
-                ? 'Near'
-                : 'Clear';
-        
-        Color riskColor;
-        switch (assessment.level) {
-          case RiskLevel.critical:
-            riskColor = Colors.deepPurpleAccent;
-            break;
-          case RiskLevel.high:
-            riskColor = Colors.redAccent;
-            break;
-          case RiskLevel.moderate:
-            riskColor = Colors.orangeAccent;
-            break;
-          case RiskLevel.low:
-            riskColor = Colors.greenAccent;
-            break;
-        }
 
-        return Container(
-          padding: EdgeInsets.symmetric(vertical: isLandscape ? 8 : 10, horizontal: isLandscape ? 10 : 14),
-          decoration: BoxDecoration(
-            color: riskColor.withValues(alpha: 0.88),
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: Colors.white30, width: 1),
-            boxShadow: [
-              if (assessment.level == RiskLevel.high || assessment.level == RiskLevel.critical)
-                BoxShadow(color: riskColor.withValues(alpha: 0.5), blurRadius: 10, spreadRadius: 2)
-            ],
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Icon(_riskIcon(assessment.level), color: Colors.white, size: isLandscape ? 18 : 22),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Row(
-                      children: [
-                        Flexible(
-                          child: Text(
-                            _riskTitle(assessment.level),
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontSize: isLandscape ? 14 : 16,
-                              fontWeight: FontWeight.w900,
-                              letterSpacing: 0.5,
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                        if (assessment.hasHazard &&
-                            (assessment.explanation?.title.isNotEmpty ?? false)) ...[
-                          const SizedBox(width: 8),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                            decoration: BoxDecoration(
-                              color: Colors.black38,
-                              borderRadius: BorderRadius.circular(6),
-                            ),
+          Color riskColor;
+          switch (assessment.level) {
+            case RiskLevel.critical:
+              riskColor = Colors.deepPurpleAccent;
+              break;
+            case RiskLevel.high:
+              riskColor = Colors.redAccent;
+              break;
+            case RiskLevel.moderate:
+              riskColor = Colors.orangeAccent;
+              break;
+            case RiskLevel.low:
+              riskColor = Colors.greenAccent;
+              break;
+          }
+
+          final suppressStaleOrDisconnected = assessment.isStale ||
+              assessment.primaryReason == 'CARLA telemetry unavailable' ||
+              assessment.whatHappened
+                  .toLowerCase()
+                  .contains('telemetry is paused or disconnected');
+
+          final displayHazardTitle = (!suppressStaleOrDisconnected &&
+                  assessment.hasHazard &&
+                  (assessment.explanation?.title.isNotEmpty ?? false))
+              ? assessment.explanation!.title
+              : null;
+
+          final displayMessage = suppressStaleOrDisconnected
+              ? 'Road monitoring ready — awaiting live video or road inputs.'
+              : (assessment.explanation?.visualMessage ?? assessment.whatHappened);
+
+          final displayAction = suppressStaleOrDisconnected
+              ? 'Stay alert and watch the road ahead.'
+              : (assessment.explanation?.recommendedAction ?? assessment.recommendation);
+
+          return Container(
+            padding: EdgeInsets.symmetric(
+              vertical: isLandscape ? 10 : 12,
+              horizontal: isLandscape ? 12 : 14,
+            ),
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  Color.lerp(const Color(0xFF141A24), riskColor, 0.24)!,
+                  Color.lerp(const Color(0xFF0E131B), riskColor, 0.12)!,
+                ],
+              ),
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(
+                color: riskColor.withValues(alpha: assessment.hasHazard ? 0.85 : 0.45),
+                width: assessment.hasHazard ? 1.5 : 1.1,
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: riskColor.withValues(
+                    alpha: (assessment.level == RiskLevel.high ||
+                            assessment.level == RiskLevel.critical)
+                        ? 0.28
+                        : 0.10,
+                  ),
+                  blurRadius: 14,
+                  offset: const Offset(0, 4),
+                ),
+              ],
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(5),
+                      decoration: BoxDecoration(
+                        color: riskColor.withValues(alpha: 0.20),
+                        shape: BoxShape.circle,
+                      ),
+                      child: Icon(
+                        _riskIcon(assessment.level),
+                        color: riskColor,
+                        size: isLandscape ? 16 : 18,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Row(
+                        children: [
+                          Flexible(
                             child: Text(
-                              assessment.explanation!.title,
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 11,
-                                fontWeight: FontWeight.w700,
+                              _riskTitle(assessment.level),
+                              style: TextStyle(
+                                color: riskColor,
+                                fontSize: isLandscape ? 13.5 : 15,
+                                fontWeight: FontWeight.w900,
+                                letterSpacing: 0.6,
                               ),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                             ),
                           ),
+                          if (displayHazardTitle != null) ...[
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: riskColor.withValues(alpha: 0.18),
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(color: riskColor.withValues(alpha: 0.5)),
+                              ),
+                              child: Text(
+                                displayHazardTitle,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ],
                         ],
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  if (assessment.isStale)
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: Colors.black54,
-                        borderRadius: BorderRadius.circular(6),
-                        border: Border.all(color: Colors.amberAccent.withValues(alpha: 0.6)),
-                      ),
-                      child: const Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.pause_circle_outline, size: 10, color: Colors.amberAccent),
-                          SizedBox(width: 2),
-                          Text(
-                            'STALE',
-                            style: TextStyle(color: Colors.amberAccent, fontSize: 9, fontWeight: FontWeight.bold),
-                          ),
-                        ],
-                      ),
-                    )
-                  else if (assessment.dataQualityStatus != AssessmentDataQuality.good)
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: Colors.black45,
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Text(
-                        assessment.dataQualityStatus == AssessmentDataQuality.limited
-                            ? 'LIMITED'
-                            : 'STALE',
-                        style: const TextStyle(color: Colors.amberAccent, fontSize: 9, fontWeight: FontWeight.bold),
                       ),
                     ),
-                  const SizedBox(width: 6),
-                  Icon(
-                    riskManager.voiceAlertsEnabled ? Icons.volume_up_rounded : Icons.volume_off_rounded,
-                    color: Colors.white70,
-                    size: 16,
-                  ),
-                ],
-              ),
-              const SizedBox(height: 5),
-              Text(
-                assessment.explanation?.visualMessage ?? assessment.whatHappened,
-                style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600),
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-              ),
-              const SizedBox(height: 2),
-              Text(
-                'Action: ${assessment.explanation?.recommendedAction ?? assessment.recommendation}',
-                style: const TextStyle(color: Colors.yellowAccent, fontSize: 12, fontWeight: FontWeight.bold),
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-              ),
-              if (assessment.advisories.isNotEmpty || assessment.contextModifiers.isNotEmpty) ...[
-                const SizedBox(height: 3),
-                Text(
-                  assessment.advisories.isNotEmpty
-                      ? 'Advisory: ${assessment.advisories.first}'
-                      : 'Context: ${assessment.contextModifiers.join(" · ")}',
-                  style: const TextStyle(color: Colors.white, fontSize: 11),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ],
-              // Integrated Telemetry Tray (Connected directly with zero gap & overflow-proof scaling)
-              Container(
-                margin: const EdgeInsets.only(top: 8),
-                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 5),
-                decoration: BoxDecoration(
-                  color: Colors.black.withValues(alpha: 0.35),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: Colors.white12, width: 0.8),
-                ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Center(
-                        child: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: _telemetryChip(Icons.directions_car, "${ctx.nearbyVehicles} veh"),
-                        ),
-                      ),
-                    ),
-                    Expanded(
-                      child: Center(
-                        child: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: _telemetryChip(Icons.radar, vehicleProximity),
-                        ),
-                      ),
-                    ),
-                    Expanded(
-                      child: Center(
-                        child: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: _telemetryChip(Icons.speed, ctx.isClosingIn ? "Closing: YES" : "Closing: NO"),
-                        ),
-                      ),
-                    ),
-                    Expanded(
-                      child: Center(
-                        child: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: _telemetryChip(
-                            Icons.add_road,
-                            "Road: ${assessment.roadSafetyScore.toStringAsFixed(0)}",
-                          ),
-                        ),
-                      ),
-                    ),
-                    Expanded(
-                      child: Center(
-                        child: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: _telemetryChip(
-                            Icons.location_on_outlined,
-                            ctx.currentSpeed != null
-                                ? (_perceptionSource == PerceptionSource.carlaVirtualCamera
-                                    ? "Tel: OK"
-                                    : "GPS: OK")
-                                : (_perceptionSource == PerceptionSource.carlaVirtualCamera
-                                    ? "Tel: Off"
-                                    : "GPS: Waiting"),
-                          ),
-                        ),
-                      ),
+                    const SizedBox(width: 6),
+                    Icon(
+                      riskManager.voiceAlertsEnabled
+                          ? Icons.volume_up_rounded
+                          : Icons.volume_off_rounded,
+                      color: riskManager.voiceAlertsEnabled ? Colors.white70 : Colors.white38,
+                      size: 17,
                     ),
                   ],
                 ),
-              ),
-            ],
-          ),
-        );
-      },
+                const SizedBox(height: 8),
+                Text(
+                  displayMessage,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Action: $displayAction',
+                  style: TextStyle(
+                    color: assessment.hasHazard ? Colors.amberAccent : Colors.white70,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ),
+          );
+        },
     ),
     );
   }

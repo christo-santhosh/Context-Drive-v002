@@ -143,7 +143,7 @@ class DiagnosticsScreen extends StatelessWidget {
 
             // Sensor & Stream Health
             _card(
-              title: 'Sensors, GPS & CARLA Links',
+              title: 'Sensors, GPS & Virtual Links',
               icon: Icons.podcasts,
               accent: Colors.orangeAccent,
               children: [
@@ -154,9 +154,9 @@ class DiagnosticsScreen extends StatelessWidget {
                 _kv('GPS Accuracy / Δv_t',
                     '${gps.lastAccuracyMeters?.toStringAsFixed(1) ?? "N/A"} m • '
                     'Δv=${gps.lastSpeedVariationKmh.toStringAsFixed(1)} km/h'),
-                _kv('CARLA Telemetry (:8080)',
+                _kv('Virtual Telemetry (:8080)',
                     '${carla.statusMessage} (${carla.isRunning ? "Listening" : "Stopped"})'),
-                _kv('CARLA Video (:8088)',
+                _kv('Virtual Video (:8088)',
                     'Rx=${camStream.framesReceived}, Drop=${camStream.framesDropped}, '
                     'Malformed=${camStream.framesMalformed}, Superseded=${camStream.framesSuperseded}'),
               ],
