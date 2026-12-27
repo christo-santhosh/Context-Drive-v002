@@ -573,7 +573,7 @@ class RiskEngine {
     }
 
     final primary = candidates.first;
-    final AlertExplanation explanation;
+    AlertExplanation explanation;
     if (primary.domain == 'traffic') {
       final useTempo = primary.tempoEntity != null || primary.tempoStructured != null;
       explanation = AlertExplanationGenerator.forTrafficCandidate(
@@ -609,6 +609,49 @@ class RiskEngine {
         whatHappened: primary.what,
         recommendedAction: primary.action,
       );
+    }
+
+    // Collect simultaneous secondary hazard labels (e.g., Pothole alongside a
+    // closing Vehicle, or Speed Breaker alongside a Pothole) so no co-occurring
+    // threat is silently hidden behind the primary alert.
+    final secondaryLabels = <String>[];
+    if (primary.domain == 'road' && primary.roadAssessment != null) {
+      for (final h in primary.roadAssessment!.activeHazards) {
+        if (h.isConfirmed) {
+          secondaryLabels.add(h.hazardClass.displayName);
+        }
+      }
+    }
+    for (final c in candidates.skip(1)) {
+      if (c.domain == 'road' && c.roadAssessment != null) {
+        final ra = c.roadAssessment!;
+        var addedFromRoad = false;
+        if (ra.primaryHazard != null) {
+          secondaryLabels.add(ra.primaryHazard!.hazardClass.displayName);
+          addedFromRoad = true;
+        }
+        for (final h in ra.activeHazards) {
+          if (h.isConfirmed) {
+            secondaryLabels.add(h.hazardClass.displayName);
+            addedFromRoad = true;
+          }
+        }
+        if (!addedFromRoad && ra.corroboratedHazard != null) {
+          secondaryLabels.add(ra.corroboratedHazard!.hazardClass.displayName);
+          addedFromRoad = true;
+        }
+        if (!addedFromRoad) {
+          secondaryLabels.add('Road Bump');
+        }
+      } else if (c.domain == 'traffic') {
+        final cls = c.tempoEntity?.objectClass ?? c.tempoStructured?.objectClass;
+        secondaryLabels.add(AlertExplanationGenerator.normalizeVehicleClass(cls));
+      } else if (c.domain == 'motion') {
+        secondaryLabels.add(c.title ?? c.name);
+      }
+    }
+    if (secondaryLabels.isNotEmpty) {
+      explanation = explanation.withSecondaryHazards(secondaryLabels);
     }
 
     final resolvedRecommendation =

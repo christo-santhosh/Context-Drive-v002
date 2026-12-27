@@ -1123,10 +1123,30 @@ class RiskManager extends ChangeNotifier {
       final mappedRisk = mappedAlert.toRiskAssessment();
       if (!assessment.hasHazard ||
           _riskSeverity(mappedRisk.level) > _riskSeverity(assessment.level)) {
+        final mergedMapped = (assessment.hasHazard &&
+                assessment.explanation != null &&
+                mappedRisk.explanation != null)
+            ? mappedRisk.explanation!.withSecondaryHazards([
+                assessment.explanation!.hazardClass,
+                ...assessment.explanation!.secondaryHazardLabels,
+              ])
+            : mappedRisk.explanation;
         assessment = mappedRisk.copyWith(
+          whatHappened: mergedMapped?.visualMessage ?? mappedRisk.whatHappened,
+          explanation: mergedMapped,
           roadSafetyScore:
               math.min(assessment.roadSafetyScore, mappedRisk.roadSafetyScore),
         );
+      } else if (assessment.hasHazard && assessment.explanation != null) {
+        final withMapped = assessment.explanation!.withSecondaryHazards([
+          mappedAlert.hazard.hazardClass.displayName,
+        ]);
+        if (!identical(withMapped, assessment.explanation)) {
+          assessment = assessment.copyWith(
+            whatHappened: withMapped.visualMessage,
+            explanation: withMapped,
+          );
+        }
       }
     }
 
@@ -1830,7 +1850,9 @@ class RiskManager extends ChangeNotifier {
         _currentAssessment.recommendation != next.recommendation ||
         curExp?.direction != nextExp?.direction ||
         curExp?.approachDescription != nextExp?.approachDescription ||
-        curExp?.trackedDuration != nextExp?.trackedDuration;
+        curExp?.trackedDuration != nextExp?.trackedDuration ||
+        (curExp?.secondaryHazardLabels.join(',') ?? '') !=
+            (nextExp?.secondaryHazardLabels.join(',') ?? '');
 
     if (explanationChanged) {
       _currentAssessment = next.copyWith(

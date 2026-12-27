@@ -1453,6 +1453,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             prev.assessment.isStale != next.assessment.isStale ||
             prev.assessment.dataQualityStatus != next.assessment.dataQualityStatus ||
             prev.assessment.explanation?.title != next.assessment.explanation?.title ||
+            (prev.assessment.explanation?.secondaryHazardLabels.join(',') ?? '') !=
+                (next.assessment.explanation?.secondaryHazardLabels.join(',') ?? '') ||
             prev.assessment.advisories.length != next.assessment.advisories.length ||
             prev.assessment.contextModifiers.length != next.assessment.contextModifiers.length,
         builder: (context, state, child) {
@@ -1486,6 +1488,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   (assessment.explanation?.title.isNotEmpty ?? false))
               ? assessment.explanation!.title
               : null;
+
+          final secondaryLabels = (!suppressStaleOrDisconnected &&
+                  assessment.hasHazard)
+              ? (assessment.explanation?.secondaryHazardLabels ?? const <String>[])
+              : const <String>[];
 
           final displayMessage = suppressStaleOrDisconnected
               ? 'Road monitoring ready — awaiting live video or road inputs.'
@@ -1547,23 +1554,23 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     ),
                     const SizedBox(width: 8),
                     Expanded(
-                      child: Row(
+                      child: Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
-                          Flexible(
-                            child: Text(
-                              _riskTitle(assessment.level),
-                              style: TextStyle(
-                                color: riskColor,
-                                fontSize: isLandscape ? 13.5 : 15,
-                                fontWeight: FontWeight.w900,
-                                letterSpacing: 0.6,
-                              ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
+                          Text(
+                            _riskTitle(assessment.level),
+                            style: TextStyle(
+                              color: riskColor,
+                              fontSize: isLandscape ? 13.5 : 15,
+                              fontWeight: FontWeight.w900,
+                              letterSpacing: 0.6,
                             ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                           ),
-                          if (displayHazardTitle != null) ...[
-                            const SizedBox(width: 8),
+                          if (displayHazardTitle != null)
                             Container(
                               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                               decoration: BoxDecoration(
@@ -1582,7 +1589,38 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                 overflow: TextOverflow.ellipsis,
                               ),
                             ),
-                          ],
+                          for (final label in secondaryLabels)
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: Colors.amberAccent.withValues(alpha: 0.18),
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(
+                                  color: Colors.amberAccent.withValues(alpha: 0.7),
+                                ),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(
+                                    Icons.warning_amber_rounded,
+                                    size: 11,
+                                    color: Colors.amberAccent,
+                                  ),
+                                  const SizedBox(width: 3),
+                                  Text(
+                                    label,
+                                    style: const TextStyle(
+                                      color: Colors.amberAccent,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ],
+                              ),
+                            ),
                         ],
                       ),
                     ),

@@ -6,6 +6,7 @@ import 'package:app/engine/risk_engine.dart';
 import 'package:app/engine/roadguard_risk_engine.dart';
 import 'package:app/engine/temporal_risk_memory.dart';
 import 'package:app/models/context_vector.dart';
+import 'package:app/models/detected_object.dart';
 import 'package:app/models/road_hazard.dart';
 import 'package:app/services/imu_service.dart';
 
@@ -160,6 +161,150 @@ void main() {
       final res = engine.assessRisk(ctx);
       expect(res.level, RiskLevel.critical);
       expect(res.activeEvents.length, greaterThanOrEqualTo(2));
+    });
+
+    test('Vehicle closing in + confirmed pothole includes Pothole secondary label in explanation and TTS', () {
+      final t = DateTime(2026, 5, 1, 10, 0);
+      final pothole = TrackedRoadHazard(
+        trackId: 9,
+        hazardClass: RoadHazardClass.pothole,
+        smoothedBox: const Rect.fromLTRB(0.32, 0.72, 0.62, 0.88),
+        confidence: 0.86,
+        firstSeen: t,
+      )..visibleFrames = 3;
+
+      final roadAssessment = RoadGuardRiskEngine().evaluate(
+        trackedHazards: [pothole],
+        rawDetections: const [],
+        sensorSnapshot: const SensorAnalyticsSnapshot(),
+        speedVariationKmh: 0.0,
+        currentSpeedKmh: 45.0,
+        adverseWeather: false,
+      );
+
+      final carEntity = TemporalEntityState(
+        trackId: 1,
+        objectClass: 'car',
+        objectType: RoadObjectType.roadVehicle,
+        firstSeen: t,
+        lastSeen: t.add(const Duration(seconds: 2)),
+        visibleFrames: 5,
+        missedFrames: 0,
+        status: EntityInteractionStatus.approaching,
+        inForwardCorridor: true,
+      )..confidenceHistory.add(0.92);
+
+      final ctx = ContextVector(
+        currentSpeed: 45.0,
+        currentSpeedLimit: 60,
+        weatherCategory: WeatherCategory.clear,
+        daylightCondition: DaylightCondition.day,
+        visibilityMeters: 10000,
+        isWeatherAvailable: true,
+        nearbyVehicles: 1,
+        nearbyVrus: 0,
+        closestVehicleDistance: 0.14,
+        isClosingIn: true,
+        motion: MotionClassification.normal,
+        roadHazard: roadAssessment,
+        tempoRisk: TemporalRiskAssessment(
+          sceneState: const TempoSceneState(
+            objectCount: 1,
+            corridorObjectCount: 1,
+            sceneDensity: 0.3,
+            maxRisk: 0.82,
+            calibratedThreshold: 0.56,
+            warningHypothesis: 3,
+            warningAge: 3,
+            warningActive: true,
+            warningLevel: TempoWarningLevel.high,
+            estimatedMemoryBytes: 420,
+          ),
+          entities: [carEntity],
+          interactions: const {},
+          highestRiskEntity: carEntity,
+          explanation: const StructuredTrafficExplanation(
+            levelLabel: 'HIGH',
+            direction: 'front',
+            objectClass: 'car',
+            rateCategory: 'rapidly',
+            closureRateNormalizedPerSec: 0.25,
+            closureRatePxPerSec: 120,
+            durationSeconds: 2.0,
+            meanConfidence: 0.92,
+            summary: 'HIGH risk: front car closing rapidly.',
+          ),
+        ),
+      );
+
+      final res = engine.assessRisk(ctx);
+      expect(res.primaryDomain, 'traffic');
+      expect(res.explanation, isNotNull);
+      expect(res.explanation!.secondaryHazardLabels, contains('Pothole'));
+      expect(res.explanation!.visualMessage, contains('Also: Pothole'));
+      expect(res.explanation!.audioMessage, contains('Also: Pothole'));
+    });
+
+    test('Multiple road hazards together (Pothole + Speed Breaker) surface secondary road hazard label', () {
+      final t = DateTime(2026, 5, 1, 10, 0);
+      final pothole = TrackedRoadHazard(
+        trackId: 1,
+        hazardClass: RoadHazardClass.pothole,
+        smoothedBox: const Rect.fromLTRB(0.30, 0.70, 0.55, 0.86),
+        confidence: 0.88,
+        firstSeen: t,
+      )..visibleFrames = 3;
+      final breaker = TrackedRoadHazard(
+        trackId: 2,
+        hazardClass: RoadHazardClass.speedBreaker,
+        smoothedBox: const Rect.fromLTRB(0.20, 0.56, 0.80, 0.68),
+        confidence: 0.84,
+        firstSeen: t,
+      )..visibleFrames = 3;
+
+      final roadAssessment = RoadGuardRiskEngine().evaluate(
+        trackedHazards: [pothole, breaker],
+        rawDetections: const [],
+        sensorSnapshot: const SensorAnalyticsSnapshot(),
+        speedVariationKmh: 0.0,
+        currentSpeedKmh: 40.0,
+        adverseWeather: false,
+      );
+
+      final ctx = ContextVector(
+        currentSpeed: 40.0,
+        currentSpeedLimit: 60,
+        weatherCategory: WeatherCategory.clear,
+        daylightCondition: DaylightCondition.day,
+        visibilityMeters: 10000,
+        isWeatherAvailable: true,
+        nearbyVehicles: 0,
+        nearbyVrus: 0,
+        closestVehicleDistance: 1.0,
+        isClosingIn: false,
+        motion: MotionClassification.normal,
+        roadHazard: roadAssessment,
+      );
+
+      final res = engine.assessRisk(ctx);
+      expect(res.primaryDomain, 'road');
+      expect(res.explanation, isNotNull);
+      expect(res.explanation!.title, 'Speed Breaker Ahead');
+      expect(res.explanation!.secondaryHazardLabels, contains('Pothole'));
+      expect(res.explanation!.visualMessage, contains('Pothole'));
+    });
+
+    test('AlertExplanation.withSecondaryHazards skips empty lists and deduplicates primary matches', () {
+      const base = AlertExplanation(
+        level: RiskLevel.high,
+        domain: 'road',
+        hazardClass: 'Pothole',
+        title: 'Pothole Detected',
+        visualMessage: 'Pothole detected ahead.',
+        audioMessage: 'High risk. Pothole detected ahead.',
+      );
+      expect(identical(base, base.withSecondaryHazards(const [])), isTrue);
+      expect(identical(base, base.withSecondaryHazards(const ['Pothole', 'pothole'])), isTrue);
     });
   });
 }
