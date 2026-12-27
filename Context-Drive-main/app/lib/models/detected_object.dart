@@ -30,6 +30,32 @@ abstract final class DetectionLabelNormalizer {
     'rider',
   };
 
+  /// COCO and common Indian road-animal labels. All normalize to `'animal'`
+  /// so tracking stays stable across class flicker and driver alerts stay
+  /// concise ("Animal Ahead") instead of naming specific species.
+  static const Set<String> animalLabels = {
+    'animal',
+    'cow',
+    'dog',
+    'cat',
+    'sheep',
+    'horse',
+    'goat',
+    'buffalo',
+    'ox',
+    'bull',
+    'calf',
+    'donkey',
+    'camel',
+    'pig',
+    'monkey',
+    'deer',
+    'elephant',
+    'bear',
+    'zebra',
+    'giraffe',
+  };
+
   static const Map<String, String> roadHazardAliases = {
     'pothole': 'pothole',
     'longitudinal crack': 'longitudinal_crack',
@@ -49,6 +75,7 @@ abstract final class DetectionLabelNormalizer {
     if (lower == 'motorbike') return 'motorcycle';
     if (lower == 'pedestrian') return 'person';
     if (lower == 'cyclist') return 'bicycle';
+    if (animalLabels.contains(lower)) return 'animal';
     if (roadHazardAliases.containsKey(lower)) {
       return roadHazardAliases[lower]!;
     }
@@ -60,7 +87,7 @@ abstract final class DetectionLabelNormalizer {
     if (roadHazardAliases.containsValue(norm)) {
       return RoadObjectType.roadHazard;
     }
-    if (vruLabels.contains(norm)) {
+    if (norm == 'animal' || vruLabels.contains(norm)) {
       return RoadObjectType.vulnerableRoadUser;
     }
     if (vehicleLabels.contains(norm)) {
@@ -69,16 +96,16 @@ abstract final class DetectionLabelNormalizer {
     return RoadObjectType.ignored;
   }
 
-  /// Tracker identity group prevents class flickering (e.g. `car` <-> `truck`)
-  /// from splitting a single tracked object into new tracks while preserving
-  /// the specific semantic label (`truck`, `bus`, `person`, `bicycle`) for
-  /// thresholds and explanations.
+  /// Tracker identity group prevents class flickering (e.g. `car` <-> `truck`
+  /// or `cow` <-> `horse`) from splitting a single tracked object into new
+  /// tracks while preserving semantic labels for thresholds and explanations.
   static String trackingGroupFor(String rawLabel, RoadObjectType type) {
     final norm = normalizeLabel(rawLabel);
     switch (type) {
       case RoadObjectType.roadVehicle:
         return 'road_vehicle';
       case RoadObjectType.vulnerableRoadUser:
+        if (norm == 'animal') return 'animal';
         return norm == 'bicycle' ? 'cyclist' : 'pedestrian';
       case RoadObjectType.roadHazard:
         return norm;

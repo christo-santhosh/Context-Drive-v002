@@ -24,6 +24,7 @@ class AlertExplanationGenerator {
       'motorcycle' || 'motorbike' => 'Motorcycle',
       'person' || 'pedestrian' => 'Pedestrian',
       'bicycle' || 'cyclist' => 'Cyclist',
+      'animal' => 'Animal',
       'car' => 'Car',
       'road vehicle' || 'vehicle' || '' => 'Vehicle',
       _ => '${norm[0].toUpperCase()}${norm.substring(1)}',
@@ -131,7 +132,8 @@ class AlertExplanationGenerator {
         : (structured != null
             ? normalizeVehicleClass(structured.objectClass)
             : 'Vehicle');
-    final isVru = cls == 'Pedestrian' || cls == 'Cyclist';
+    final isAnimal = cls == 'Animal';
+    final isVru = cls == 'Pedestrian' || cls == 'Cyclist' || isAnimal;
 
     final String direction;
     if (interaction != null && interaction.bearingHistory.isNotEmpty) {
@@ -163,13 +165,15 @@ class AlertExplanationGenerator {
 
     final action = (fallbackAction != null && fallbackAction.trim().isNotEmpty)
         ? fallbackAction.trim()
-        : (isVru
-            ? 'Yield immediately and allow extra clearance for pedestrian or cyclist.'
-            : (level == RiskLevel.critical || approach == 'closing rapidly'
-                ? (poorVisibility
-                    ? 'Poor visibility ahead. Increase following distance and prepare to brake.'
-                    : 'Increase following distance and prepare to brake.')
-                : 'Monitor the road ahead and maintain a safe following distance.'));
+        : (isAnimal
+            ? 'Slow down and yield immediately for animal on the road.'
+            : (isVru
+                ? 'Yield immediately and allow extra clearance for pedestrian or cyclist.'
+                : (level == RiskLevel.critical || approach == 'closing rapidly'
+                    ? (poorVisibility
+                        ? 'Poor visibility ahead. Increase following distance and prepare to brake.'
+                        : 'Increase following distance and prepare to brake.')
+                    : 'Monitor the road ahead and maintain a safe following distance.')));
 
     final String coreSentence;
     if (!hasTempoFields && fallbackWhat != null && fallbackWhat.trim().isNotEmpty) {

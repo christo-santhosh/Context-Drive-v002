@@ -581,4 +581,66 @@ void main() {
       expect(calls.last, expHigh.audioMessage);
     });
   });
+
+  group('Common Indian Road Animals — Generic Animal Alerts', () {
+    test('Normalizes cow, dog, cat, sheep, goat, buffalo, horse, camel, monkey, deer, elephant to generic animal VRU', () {
+      const species = [
+        'cow',
+        'dog',
+        'cat',
+        'sheep',
+        'goat',
+        'buffalo',
+        'ox',
+        'bull',
+        'calf',
+        'horse',
+        'donkey',
+        'camel',
+        'pig',
+        'monkey',
+        'deer',
+        'elephant',
+        'bear',
+        'zebra',
+        'giraffe',
+      ];
+      for (final raw in species) {
+        final type = DetectionLabelNormalizer.classify(raw);
+        expect(type, RoadObjectType.vulnerableRoadUser, reason: '$raw should be VRU');
+        final det = DetectedObject(
+          label: raw,
+          confidence: 0.85,
+          boundingBox: const Rect.fromLTRB(0.35, 0.45, 0.65, 0.78),
+          type: type,
+        );
+        expect(det.label, 'animal');
+        expect(det.rawLabel, raw);
+        expect(det.trackingGroup, 'animal');
+      }
+    });
+
+    test('Generates generic Animal Ahead alert without mentioning specific species', () {
+      final entity = _makeEntity(
+        objectClass: DetectionLabelNormalizer.normalizeLabel('cow'),
+      );
+      final interaction = _makeInteraction(
+        bearing: -0.42,
+        closureRatePerStep: 0.015,
+        areaGrowth: 0.04,
+      );
+      final exp = AlertExplanationGenerator.forTrafficCandidate(
+        level: RiskLevel.high,
+        entity: entity,
+        interaction: interaction,
+      );
+      expect(exp.title, 'Animal Ahead');
+      expect(exp.hazardClass, 'Animal');
+      expect(exp.recommendedAction, 'Slow down and yield immediately for animal on the road.');
+      expect(exp.visualMessage, contains('Animal'));
+      expect(exp.visualMessage.toLowerCase(), isNot(contains('cow')));
+      expect(exp.audioMessage, contains('Animal'));
+      expect(exp.audioMessage.toLowerCase(), isNot(contains('cow')));
+    });
+  });
 }

@@ -375,7 +375,10 @@ class RiskEngine {
       if (tempo.warningLevel != TempoWarningLevel.safe && tempo.highestRiskEntity != null) {
         final ent = tempo.highestRiskEntity!;
         final inter = tempo.highestRiskInteraction;
-        final isVru = ent.objectClass == 'person' || ent.objectClass == 'bicycle';
+        final isAnimal = ent.objectClass == 'animal';
+        final isVru = ent.objectClass == 'person' ||
+            ent.objectClass == 'bicycle' ||
+            isAnimal;
         final isHeavy = ent.objectClass == 'truck' || ent.objectClass == 'bus';
 
         // Context-dependent escalation: VRU / heavy vehicle + poor visibility
@@ -402,11 +405,13 @@ class RiskEngine {
           what: expSummary,
           why:
               'TempoRisk geometric-mean fusion across closure rate, box expansion, and persistence (${inter?.persistenceFrames ?? 0} frames) indicates sustained approach.',
-          action: isVru
-              ? 'Yield immediately and allow extra clearance for pedestrian/cyclist.'
-              : poorVisibility
-                  ? 'Poor visibility and rapidly approaching ${ent.objectClass}. Exercise extra caution.'
-                  : '${ent.objectClass[0].toUpperCase()}${ent.objectClass.substring(1)} approaching rapidly ahead. Maintain a safe following distance.',
+          action: isAnimal
+              ? 'Slow down and yield immediately for animal on the road.'
+              : (isVru
+                  ? 'Yield immediately and allow extra clearance for pedestrian/cyclist.'
+                  : poorVisibility
+                      ? 'Poor visibility and rapidly approaching ${ent.objectClass}. Exercise extra caution.'
+                      : '${ent.objectClass[0].toUpperCase()}${ent.objectClass.substring(1)} approaching rapidly ahead. Maintain a safe following distance.'),
           evidence: [
             'TempoRisk score ${tempoScore.toStringAsFixed(2)}',
             'Persistence ${inter?.persistenceFrames ?? 0} frames',
