@@ -92,6 +92,7 @@ class TripPlanningResult {
   final String providerStatus;
   final bool providerAvailable;
   final bool onlySingleRouteAvailable;
+  final bool includesDemoHazards;
   final String? errorMessage;
   final String? dataCaveat;
 
@@ -104,6 +105,7 @@ class TripPlanningResult {
     required this.providerStatus,
     required this.providerAvailable,
     this.onlySingleRouteAvailable = false,
+    this.includesDemoHazards = false,
     this.errorMessage,
     this.dataCaveat,
   });
@@ -285,13 +287,17 @@ class RouteRecommendationService {
     required List<HazardRecord> hazards,
     required List<({double lat, double lon, String source, DateTime observedAt})>
         observedCoverage,
+    bool includeDemoHazards = false,
     DateTime? now,
   }) async {
     final evalNow = now ?? DateTime.now();
-    // Strictly exclude simulated demo hazards from real trip safety planning.
-    final realHazards = hazards
-        .where((h) => !h.isSimulated && h.origin != HazardOrigin.demo)
-        .toList(growable: false);
+    // Exclude simulated demo hazards by default so real trip planning stays
+    // strictly isolated unless the user explicitly enables demo hazards.
+    final eligibleHazards = includeDemoHazards
+        ? hazards
+        : hazards
+            .where((h) => !h.isSimulated && h.origin != HazardOrigin.demo)
+            .toList(growable: false);
 
     final routeRes = await _provider.fetchRoutes(
       origin: origin.location,
@@ -325,7 +331,7 @@ class RouteRecommendationService {
     final plans = evaluateTripPlans(
       routes: routeRes.routes,
       weatherSummaries: forecasts,
-      hazards: realHazards,
+      hazards: eligibleHazards,
       observedCoverage: observedCoverage,
       departureTime: departureTime,
       config: _scoringConfig,
@@ -346,8 +352,15 @@ class RouteRecommendationService {
             : 'Weather forecast was unavailable for this departure time; scoring excludes weather.',
       );
     }
-    if (realHazards.isEmpty) {
-      caveats.add('No recorded real-world hazards found locally; unrecorded roads may still contain hazards.');
+    if (includeDemoHazards) {
+      caveats.add('Simulated demo hazards are included in this comparison.');
+    }
+    if (eligibleHazards.isEmpty) {
+      caveats.add(
+        includeDemoHazards
+            ? 'No recorded or demo hazards found locally; unrecorded roads may still contain hazards.'
+            : 'No recorded real-world hazards found locally; unrecorded roads may still contain hazards.',
+      );
     }
 
     return TripPlanningResult(
@@ -359,6 +372,7 @@ class RouteRecommendationService {
       providerStatus: routeRes.status,
       providerAvailable: true,
       onlySingleRouteAvailable: singleRoute,
+      includesDemoHazards: includeDemoHazards,
       dataCaveat: caveats.isEmpty ? null : caveats.join(' '),
     );
   }

@@ -148,20 +148,27 @@ class _TripRouteMapViewState extends State<TripRouteMapView> {
                     ),
                   ),
                   ...visibleHazards.values.map((h) {
-                    final color = RoadHazardOverlayPainter.colorForHazardClass(h.hazardClass);
+                    final isDemo = h.isSimulated || h.origin == HazardOrigin.demo;
+                    final color = isDemo
+                        ? Colors.purpleAccent
+                        : RoadHazardOverlayPainter.colorForHazardClass(h.hazardClass);
                     return Marker(
                       point: LatLng(h.estimatedHazardLat, h.estimatedHazardLon),
                       width: 24,
                       height: 24,
                       child: Tooltip(
-                        message: '${h.hazardClass.displayName} (sev ${h.severity})',
+                        message: '${isDemo ? "DEMO • " : ""}${h.hazardClass.displayName} (sev ${h.severity})',
                         child: Container(
                           decoration: BoxDecoration(
-                            color: const Color(0xDD141820),
+                            color: isDemo ? const Color(0xEE22112B) : const Color(0xDD141820),
                             shape: BoxShape.circle,
                             border: Border.all(color: color, width: 2),
                           ),
-                          child: Icon(Icons.warning_amber_rounded, color: color, size: 13),
+                          child: Icon(
+                            isDemo ? Icons.science_outlined : Icons.warning_amber_rounded,
+                            color: color,
+                            size: 13,
+                          ),
                         ),
                       ),
                     );

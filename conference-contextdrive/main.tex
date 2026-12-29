@@ -1,0 +1,332 @@
+\documentclass[conference]{IEEEtran}
+
+\IEEEoverridecommandlockouts
+
+% -------------------- Packages --------------------
+\usepackage{cite}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{float}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+\usepackage{tabularx}
+\usepackage{array}
+
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\renewcommand{\IEEEkeywordsname}{Keywords}
+
+% Compact IEEE-compliant float/caption spacing (body font & margins unchanged)
+\setlength{\textfloatsep}{5pt plus 2pt minus 2pt}
+\setlength{\dbltextfloatsep}{6pt plus 2pt minus 2pt}
+\setlength{\floatsep}{4pt plus 2pt minus 2pt}
+\setlength{\intextsep}{4pt plus 2pt minus 2pt}
+\setlength{\abovecaptionskip}{2.5pt}
+\setlength{\belowcaptionskip}{1.5pt}
+\raggedbottom
+
+\begin{document}
+
+% -------------------- Title --------------------
+\title{ContextDrive: A Smartphone-Based Context-Aware Driver Assistance System}
+
+% -------------------- Authors --------------------
+\author{\IEEEauthorblockN{Sebastian Mathew Parayidathil}
+\IEEEauthorblockA{\textit{Computer Science and Engineering} \\
+\textit{Vimal Jyothi Engineering College}\\
+Kasargod, India \\
+alenseban0@gmail.com}
+\and
+\IEEEauthorblockN{ Angith Vijayan NE}
+\IEEEauthorblockA{\textit{Computer Science and Engineering} \\
+\textit{Vimal Jyothi Engineering College}\\
+Kannur, India \\
+angithvijayan97@gmail.com}
+\and
+
+\IEEEauthorblockN{Umar Sinan}
+\IEEEauthorblockA{\textit{Computer Science and Engineering} \\
+\textit{Vimal Jyothi Engineering College}\\
+Kannur, India \\
+umarsinan313@gmail.com}
+
+\and
+
+\hspace{0.20\textwidth}
+\IEEEauthorblockN{Christo Santhosh }\hspace{0.20\textwidth}
+\IEEEauthorblockA{\textit{\hspace{0.20\textwidth} Computer Science and Engineering} \\
+\hspace{0.20\textwidth}
+\textit{Vimal Jyothi Engineering College}\\
+\hspace{0.20\textwidth}
+Kannur, India \\
+\hspace{0.20\textwidth}
+christosanthosh5@gmail.com}
+
+\and
+\IEEEauthorblockN{Anju Sreedharan}
+\IEEEauthorblockA{\textit{Assistant Professor, Dept. of CSE} \\
+\textit{Vimal Jyothi Engineering College}\\
+Kannur, India \\
+anjusreedharan@vjec.ac.in}}
+
+
+
+
+
+
+
+
+\maketitle
+
+% -------------------- Abstract --------------------
+\begin{abstract}
+ContextDrive is an on-device, context-aware smartphone driver assistance application built with Flutter and Android LiteRT to bring multi-factor safety support to everyday vehicles without dedicated automotive hardware. It runs two complementary vision pipelines: one detects vehicles, pedestrians, cyclists, and common road animals, while the other detects road-surface hazards including cracks, potholes, and speed breakers. Visual cues are fused with smartphone inertial sensing, GNSS speed, weather, daylight, and speed limits to generate a unified risk level, a road-safety score, an explicit data-quality status, and concise visual and voice alerts. Beyond live driving assistance, ContextDrive offers offline-first local hazard mapping, optional two-way community hazard sharing isolated from simulated data, proximity warnings for mapped hazards, and an intelligent Safe Trip Planning module comparing alternative routes by expected arrival-time weather, hazard exposure, and road coverage. All visual proximity cues remain uncalibrated advisory indicators rather than certified collision-warning measurements.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Smartphone ADAS, context-aware computing, on-device vision, road hazard sharing, safe trip planning, sensor fusion, explainable alerts.
+\end{IEEEkeywords}
+
+% ==================== I. INTRODUCTION ====================
+\section{Introduction}
+Driving risk stems from traffic, road-surface defects, vehicle dynamics, and visibility, yet budget vehicles lack factory radar or LiDAR. Existing smartphone tools often rely on single-domain analysis, weak spatiotemporal filtering, noisy alerts without data-quality status, and coverage-blind routing. ContextDrive addresses these gaps on Android via dual on-device vision, inertial fusion, environmental context, explainable alerts, road-animal detection, community hazard sharing, proximity warnings, and Safe Trip Planning. Visual cues remain uncalibrated advisory indicators, not metric distance or TTC.
+
+\section{Literature Review}
+
+\subsection{Introduction}
+Increasingly, driver assist systems analyse contextual information (rather than just specific risks). We analyse 19 (after removing duplicates) papers which address four topics – risk analysis using telematics (\cite{muhammad2025,masello2023,driessen2024,tselentis2023,garefalakis2024}); road feature recognition and follow (\cite{aulia2024,nguyen2024,ayachi2025,ji2023,han2021,robust2023,park2024tdoslam,afdhal2024,alahdal2024,dhatrika2024}); and driver analysis (\cite{jarndal2024,gupta2024}); and message provision and virtual testing (\cite{peintner2025,cardozo2026}). ContextDrive analyses across multiple data sources on a smart phone. It uses both YOLO26-nano and (quantised) YOLOv8n INT8 models to recognise traffic and at-risk road participants, and road risks (using Android LiteRT), combining this with phone sensors (IMU), location (GPS), weather (OpenWeatherMap), estimated sun-light intensity and road speed limit (from OpenStreetMap Overpass) information. Deterministic algorithms (coded in Dart) analyse driving risk to establish four risk categories (Low, Moderate, High and Critical) together with an additional measure of road safety and assessment of data quality. ContextDrive was tested using automated tests, and manually defined test scenarios along with real dash cam videos – all on a real smart phone. None of the analysed papers assessed ContextDrive’s combined two-model approach on a consumer smart phone.
+
+For some papers, full articles were accessible (\cite{aulia2024,nguyen2024,driessen2024,cardozo2026,jarndal2024,gupta2024,tselentis2023,garefalakis2024}); for others, only abstracts/summaries were used to analyse results (\cite{muhammad2025,masello2023,peintner2025,ayachi2025,han2021,afdhal2024,alahdal2024,dhatrika2024,ji2023,park2024tdoslam}); whilst for a third group, a summary was analysed alongside checked reference details (from DOI) (\cite{robust2023}).
+
+\subsection{Existing Research Approaches}
+
+\subsubsection{Telemetry and Multi-Factor Risk Assessment}
+Muhammad et al \cite{muhammad2025} used crowd sensed information combined with clustering and neural network techniques to perform deep Q-learning and personal risk assessment (achieving 95\% accuracy – mean F1=0.94). Details of the data were not completely specified. Masello et al \cite{masello2023} analysed a large volume of real-world data (77,859km) utilising XGBoost and Random Forest along with SHAP. They identified important factors affecting risk such as speed limit, temperature, traffic density and road gradient.
+
+
+Smart phones and GoPro devices can be used to recognise a drivers’ driving style (careful, normal and aggressive) (Driessen et al. \cite{driessen2024} ). They recognise that both the vehicle, journey and driver influence driving style. Further sensors (for example cameras) are recommended to enhance the ability to classify driving styles. Garefalakis et al. \cite{garefalakis2024} compared four methods for classifying driving style using both simulated and real data. Features analysed included speed, acceleration and braking behaviour together with proximity to the front vehicle, overtaking events and mobile phone use – together with signs of driver fatigue. For simulated data accuracy of 84\% (Random Forest) and 82\% (MLP) was achieved. Using real data Random Forest and AdaBoost reached accuracies of 75\% and 76.76\% respectively.
+
+
+
+Tselentis and Papadimitriou \cite{tselentis2023} investigate ways that drivers’ behaviour can be defined and identified. Commonly, k-means clustering and neural networks are employed to define driver behaviour. Dynamic time warping is frequently used to identify behaviour patterns. Most of the work analysed identifies instances of aggressive driving behaviour using both speed and acceleration information. Recommendations are given to investigate both detailed (micro) and generalised (macro) features to analyse drivers’ behaviour. Usually vehicle data can be utilised to profile drivers’ behaviour. Additional contextual information can then be used to assess the degree of risk posed by particular drivers’ behaviour.
+
+
+\subsubsection{Road-Object Detection and Embedded Platforms}
+
+Aulia et al. \cite{aulia2024} construct a data-set of 325 images (261 for training and 64 for validation) for Banda Aceh. They then train a detector (SSD MobileNetV2 FPN-Lite 320$\times$320) on Google Colab. The detectors mean average precision (mAP) improves from 0.273 at 16,000 steps to 0.384 at 50,000 steps. Large object mAP is 0.374 – larger than for medium sized objects (0.206). For Jakarta images, human recognition accuracy is 47\% – whilst car and motorcycle recognition accuracies are >97\%. Detecting small objects proves challenging – as does detection during poor weather conditions such as rain, mist and snow, according to the authors.
+
+
+
+Nguyen et al \cite{nguyen2024} deploy a multi-task system on a Jetson AGX Xavier. Within this system UFLDv2 is used for lane detection, YOLOv8 for detecting traffic items and LPRNet for recognising speed signs – alongside rule based scene analysis. They achieve a processing rate of up to 43FPS. As noted previously object detection remains the most demanding processing task – and utilisation of a powerful (250W) desktop computer with graphics card is impractical for deployment inside vehicles. Similar to ContextDrive (but using a dedicated ‘smart’ piece of hardware rather than a smartphone), this approach employs specialised hardware to perform the tasks.
+
+
+
+Several versions of YOLO have been analysed by Ayachi et al. \cite{ayachi2025}. They identify that YOLOv9 offers the best trade-off between fast operation and precision (with YOLOv1 being faster but less precise). Han et al. \cite{han2021} (equation 1) enhance YOLO to better recognise small vehicles (on the KITTI data set) by adding additional convolutional layers, along with residual blocks and multi-scale features. Ji \cite{ji2023} (equation 2) adapts YOLOv5s to recognise small items in poor visibility environments. This is achieved using a combination of slicing, multi-spectral attention and Ghost blocks. Lastly, Kim and Shin \cite{robust2023} (equation 3) present a new strong method for object recognition which can manage various image degradation types whilst still maintaining good performance on undegraded images.
+
+
+
+
+Park and Lee \cite{park2024tdoslam} developed ‘TDO-SLAM’, which is a stereo vision based SLAM system, for improved camera localisation by recognising and following both moving objects and road signs. Thus, it emphasises that moving objects are important in road environments. Unlike ContextDrive, although ContextDrive also employs vision based object detection for analysing driving risks, it does not include SLAM functionality.
+
+
+
+
+MXT-Dataset and MXT-YOLOv7t (light-weight attention and sigmoid modulated YOLOv7-tiny) were proposed by Afdhal et al. \cite{afdhal2024} improving mAP by up to 6.1\%. Alahdal et al. \cite{alahdal2024} analysed YOLOv5, YOLOv7 and YOLOv8 models using data generated from the VSim-AV simulation system. Both YOLOv5 and YOLOv8 out-perform YOLOv7 in terms of precision and recall. Dhatrika et al. \cite{dhatrika2024} achieved high levels of mAP (91.9\%), precision (98.6\%) and recall (96\%) on an AI hardware device (although the data-set is not specified within the abstract). Cardozo and Hlaváč \cite{cardozo2026} created a CARLA based ‘hardware-in-the-loop’ link between a vehicle CAN bus and a virtual environment. System performance was comparable to that of an actual sensor.
+
+
+\subsubsection{Driver-State Monitoring}
+
+Jarndal et al. \cite{jarndal2024} developed ViT-DDD – a non-invasive real-time system which analyses an entire drivers’ face to recognise signs of sleepiness. They achieved high classification accuracy (98.89\%) on NTHU-DDD and another publicly available data-set (99.4\%). Gupta et al. \cite{gupta2024} also utilise deep learning to recognise when drivers close their eyes and yawn, along with determining eye status. They achieved 94\% accuracy. Again both systems analyse video (from the drivers perspective) to recognise indicators of driver fatigue – something which is not currently analysed by ContextDrive.
+
+\subsubsection{Explanation and User Perception}
+
+Peintner et al. \cite{peintner2025} investigated 44 individuals during simulated SAE Level 4 driving. They showed that providing explanatory information can enhance user experience and acceptance, though it may also induce an unwarranted sense of control. They recommend balancing ``How'' and ``Why'' explanations against users’ mental workload, noting that passive riders may react differently from active drivers to proactive messages.
+
+\subsection{Comparative Analysis and Relevance to ContextDrive}
+
+Risk is characterised within studies using a variety of approaches including drivers’ behaviour, environmental stimuli and/or system rationale. Both Nguyen et al. \cite{nguyen2024} and (in part) Aulia et al. \cite{aulia2024} associate detected information with evaluation of driving situations. Study sizes vary from undertaking nine driving scenarios (with 44 people in a virtual reality environment) \cite{driessen2024} \cite{peintner2025} up to analysing 77,859km of real world driving data and \textgreater160,000 video images \cite{masello2023} \cite{nguyen2024}. As different measures are used to evaluate detectors (mAP), classifiers and driver state – these are not directly comparable.
+
+
+Different hardware is used in different works. For example, Nguyen et al \cite{nguyen2024} use Jetson AGX Xavier, whilst Aulia et al \cite{aulia2024} use a Tesla T4. Dhatrika et al \cite{dhatrika2024} mention using an AI board. Jarndal et al \cite{jarndal2024} do not state which hardware was used. No work provides a fully self-contained solution on a smartphone. Whilst some studies (\cite{muhammad2025,masello2023,garefalakis2024}) derive risk prediction models from data, others (Nguyen et al \cite{nguyen2024}) use manually defined scene constraints to determine risks. Similarly, ContextDrive uses non-trained rules to assess risks – however, rather than learning these from data, they are set by developers.
+
+
+
+
+
+\noindent\textbf{Camera detection:}
+ContextDrive uses YOLO26-nano to detect traffic and pedestrians (alongside other road users) and YOLOv8n INT8 to detect road hazards (using Android LiteRT). Nguyen et al. \cite{nguyen2024} show how YOLOv8 can be deployed on an embedded platform – with detection identified as the most intensive component of this process. Ayachi et al. \cite{ayachi2025} show that YOLOv9 achieves good performance in terms of balancing speed and accuracy for detection on the BDD100K dataset. Lightweight and small object methods \cite{han2021,afdhal2024,ji2023} are used to address difficult detection situations. Whilst these works establish that small size models can be deployed, none assess deploying two different Nano models on a consumer phone.
+
+
+\medskip
+\noindent\textbf{GPS and telemetry:}ContextDrive processes car speeds, and smart phone 50Hz inertial measurements (accelerometer and gyroscope). As shown by Driessen et al \cite{driessen2024} , smartphones can be used to recognise different driving behaviours (both between and within different cars and journeys) – with speed and aggressive braking/acceleration commonly used as measures to support such analysis (\cite{garefalakis2024,tselentis2023}). Rather than using machine learning to recognise driver behaviour (as with other driver profiling approaches), ContextDrive uses calibrated gravity-corrected inertial sensors to recognise both complex driving actions and collisions with the road.
+
+\medskip
+\noindent\textbf{Weather and time:} ContextDrive recognises environmental and light conditions. Masello et al \cite{masello2023} show that bad weather (rain) is associated with increased risk of driving accidents – and speed limits are associated with vehicle acceleration. Again, whilst these associations do not prove cause and effect, they provide reasons to recognise weather as a variable which can alter risk. Further work by Aulia et al \cite{aulia2024}, Ji \cite{ji2023}and Kim and Shin \cite{robust2023} provides additional impetus to assess how poor weather influences camera performance.
+
+\medskip
+\noindent\textbf{Driver state:}ContextDrive has no current functionality to analyse for driver drowsiness and inattention. Although potential future functionality exists (Jarndal et al. \cite{jarndal2024}, Gupta et al. \cite{gupta2024}), this would need an additional driver facing camera which is not included within the current system.
+
+\medskip
+\noindent\textbf{Risk assessment and feedback:} ContextDrive defines four priority levels (Low, Moderate, High and Critical), together with a 0-100 measure of road safety, to fuse information from vision, motion and environmental data (akin to rule-based methods described in \cite{nguyen2024}). Unlike systems which learn models (\cite{muhammad2025,masello2023,garefalakis2024}), ContextDrive does not tailor these priority levels to individual drivers. Brief generic descriptions are provided (as described in Peintner et al. \cite{peintner2025}) but again without personalisation for drivers.
+
+\medskip
+\noindent\textbf{Evaluation and deployment:} Unlike Cardozo and Hlaváč \cite{cardozo2026}, Alahdal et al. \cite{alahdal2024} and Nguyen et al. \cite{nguyen2024} who utilise simulated environments for sensors/detectors, ContextDrive is designed for common smartphone devices which include integrated camera, inertial measurement unit (IMU), global navigation satellite systems (GNSS) and networking facilities. Evaluation is performed using automated testing, directed artificial disablement and real-world dash-cam video-streams on a tangible test smartphone.
+
+
+
+\medskip
+\noindent\textbf{Evaluation and deployment:} Gómez-Huélamo et al. \cite{gomez2022carla} validate a ROS-based autonomous-driving system using CARLA simulations and NHTSA scenarios. In contrast, ContextDrive targets consumer smartphones and evaluates on-device operation using automated tests, controlled ablations and recorded dashcam videos on physical Android hardware.
+
+
+\subsection{Limitations and Research Gaps}
+
+Driver and context related data are both considered to be valuable for analysing driver behaviour. Data from the car can be utilised for such analysis (Muhammad et al. \cite{muhammad2025}). Critical context features for risk assessment have been identified (Masello et al. \cite{masello2023} and Garefalakis et al. \cite{garefalakis2024}) and video should also be used along with kinematics (Driessen et al. \cite{driessen2024}). However, currently none of the papers investigated utilise a smartphone for the concurrent collection of multi-modal vision, accurate kinematics and context information. Unlike other work, ContextDrive does not analyse individual driver data and integrates macro-level context, vision and road condition information.
+
+Technical and data limitations can both impact upon detection accuracy (\cite{nguyen2024,aulia2024,ji2023,han2021}). Furthermore, there has been limited investigation into smartphone specific limitations. ContextDrive applies pre-set risk assessment parameters and rules designed by developers. These must then be tested in fieldwork. Whilst it has been shown that providing reasoning can enhance individuals’ sense of control, too much information can cause mental overload (Peintner et al. \cite{peintner2025}). However, these studies involved non-driving users. In addition, the driver state systems analysed have not illustrated how smartphones could be utilised. Finally, Driessen et al. \cite{driessen2024} conducted limited driving fieldwork and assessed solely non-vision car data.
+
+Four themes for future research are:
+\begin{enumerate}
+\item There is currently a dearth of research that comprehensively analyses the performance of an affordable smart phone, cross-modal risk detection and associated explainable information provision.
+\item Although environmental context has been linked to risk \cite{masello2023} and warning explanations have been studied separately \cite{peintner2025}Whilst links between environmental factors and risk have been investigated and also, explainable information has been analysed it should be verified that these can operate successfully in conjunction on a smart phone.
+\item The robustness of nano-visual smart phone perception systems in poor weather and visibility, has not yet been extensively measured \cite{aulia2024,ji2023}.
+\item Furthermore, rule-based explainable information provision needs to be rigorously analysed with active users, building upon previous research which has focused on passive users \cite{peintner2025}.
+\end{enumerate}
+
+Alongside combining visual, inertial, geographical and environmental information into a single smart phone processing sequence, extensive field tests are also needed to practically verify that ContextDrive provides increased safety in a variety of driving situations.
+\subsection{Conclusion}
+
+Although current research covers context-sensitivity, data logging and explainable information (\cite{masello2023,muhammad2025,driessen2024,nguyen2024,aulia2024,peintner2025}), these are not yet fully embedded in smart phones. ContextDrive embeds them, utilising rules to analyse risk (and again, practical testing is essential to confirm that it indeed provides superior safety).
+
+
+
+
+\subsection{Comparative Table}
+
+Table~\ref{tab:literature-comparison} summarises the methodology, main findings, limitations, and relevance of all nineteen reviewed studies. Where full texts were unavailable, entries are based on abstracts or summaries; ``not stated'' indicates that the source did not provide the information.
+
+\begin{table*}[!t]
+\centering
+\caption{Comparison of the nineteen reviewed studies and their relevance to ContextDrive.}
+\label{tab:literature-comparison}
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\renewcommand{\arraystretch}{1.15}
+\begin{tabularx}{\textwidth}{p{2.0cm} p{2.8cm} X p{2.8cm} p{2.8cm}}
+\hline
+\textbf{Study} & \textbf{Method} & \textbf{Main finding} & \textbf{Limitation} & \textbf{Relevance} \\
+\hline
+Muhammad et al. (2025) \cite{muhammad2025} & GMM, Deep Embedded Clustering, FCN and Deep Q-Learning on crowdsensed telemetry & Personalised risk; 95\% accuracy and 0.94 F1 (abstract) & Dataset size/source not stated; abstract only & Uses GPS-related indicators; ContextDrive is not personalised \\
+Aulia et al. (2024) \cite{aulia2024} & SSD MobileNetV2 FPN-Lite; 325 local images & mAP 0.384 at 50,000 steps; cars/motorcycles above 97\% accuracy in Jakarta test & 47\% people accuracy; small-object, night and adverse-weather limits & Supports lightweight local detection; motivates phone-specific testing \\
+Masello et al. (2023) \cite{masello2023} & XGBoost, Random Forest and SHAP; 77,859 km & Context associated with near-misses, speeding and distraction & Model-based associations; full text unavailable & Supports weather, speed-limit and traffic context \\
+Nguyen et al. (2024) \cite{nguyen2024} & YOLOv8, UFLDv2, LPRNet and rule-based scene analysis on Jetson AGX Xavier & Multi-task ADAS up to 43 FPS; three-level condition assessment & Dedicated board; desktop GPU impractical in vehicle & Closest architecture; ContextDrive targets a phone \\
+Peintner et al. (2025) \cite{peintner2025} & VR study; 44 participants; varied explanation detail & Detailed explanations improve acceptance; ``How and Why'' balances clarity and cognitive load & Passive riders, not active drivers; abstract only & Supports concise explanations; perceived-control effect is a caution \\
+Ayachi et al. (2025) \cite{ayachi2025} & Transfer-learning comparison of YOLO versions on BDD100K & YOLOv9 best speed--accuracy trade-off; YOLOv1 fastest but least accurate (abstract) & Abstract only; limitations not stated & Informs detector selection; does not evaluate Nano on phones \\
+Ji (2023) \cite{ji2023} & Improved YOLOv5s with slicing-aided inference, attention and Ghost bottlenecks & Small-target detection in low visibility & Summary only & Relevant to small objects and weather-related visibility \\
+Han et al. (2021) \cite{han2021} & O-YOLO-v2 with convolution, residual modules and feature fusion; KITTI & Improved tiny-vehicle detection accuracy & Abstract only; limitations not stated & Relevant to distant/small vehicles \\
+Kim and Shin (2023) \cite{robust2023} & Detector trained for robustness to image corruption & Handles harsh-scene corruption without reported clean-image loss & Summary only & Relevant to adverse-weather camera reliability \\
+Park and Lee (2024) \cite{park2024tdoslam} &
+Stereo-camera visual SLAM with object-level tracking of dynamic objects and traffic signs &
+Improves camera-pose estimation in dynamic road environments using object motion and traffic-sign constraints &
+Focuses on visual localisation; does not assess driving risk or smartphone deployment &
+Supports dynamic road-object detection and tracking in ContextDrive \\
+Jarndal et al. (2024) \cite{jarndal2024} & ViT-DDD vision transformer on whole face & Drowsiness accuracy: 98.89\% on NTHU-DDD and 99.4\% on another dataset & Driver-facing; phone hardware not described & Possible future driver-state module \\
+
+Gupta et al. (2024) \cite{gupta2024} & Deep learning for eye closure, yawning and eye state & 94\% driver-behaviour accuracy & Driver-facing; abstract only & Covers a risk factor not measured by ContextDrive \\
+Afdhal et al. (2024) \cite{afdhal2024} & MXT-YOLOv7t with lightweight attention; MXT-Dataset & Up to 6.1\% mAP improvement with low complexity & Abstract only; mixed-traffic dataset & Relevant lightweight mixed-traffic detection \\
+Alahdal et al. (2024) \cite{alahdal2024} & YOLOv5/7/8 on VSim-AV simulator dataset & YOLOv5 and YOLOv8 outperform YOLOv7 in precision and recall (abstract) & Simulator dataset; abstract only & Supports simulation-based detector testing \\
+Dhatrika et al. (2024) \cite{dhatrika2024} & Deep-learning detector on AI board & 91.9\% mAP, 98.6\% precision, 96\% recall & Dataset and board not named in abstract & Evidence of edge detection deployment \\
+Driessen et al. (2024) \cite{driessen2024} & Smartphone/GoPro acceleration and GPS; nine driving tests & Distinguishes cautious, normal and aggressive driving & Small test set; recommends cameras for context & Supports smartphone telemetry and sensor fusion \\
+Cardozo and Hlaváč (2026) \cite{cardozo2026} & CHASE CARLA hardware-in-the-loop with CAN bus & Camera validation comparable to real sensor performance & Validates camera, not risk outcomes & External hardware-in-the-loop sensor validation methodology \\
+Tselentis and Papadimitriou (2023) \cite{tselentis2023} & Review of ML for driver profiles and driving patterns & Proposes combined microscopic and macroscopic analysis & Review; no new dataset & Supports combining behaviour and context \\
+Garefalakis et al. (2024) \cite{garefalakis2024} & Four classifiers on simulator and naturalistic data & RF/MLP: 84\%/82\% simulator; RF/AdaBoost: 75\%/76.76\% naturalistic & Not validated on phones; learned classifiers & Supports multi-factor driving-risk assessment \\
+Gómez-Huélamo et al. (2022) \cite{gomez2022carla} &
+ROS-based autonomous-driving pipeline tested in CARLA using NHTSA scenarios &
+Evaluates autonomous-driving functions in simulated traffic scenarios &
+Simulation-based validation; does not demonstrate smartphone deployment &
+Supports simulation-based testing, while ContextDrive targets on-device smartphone evaluation. \\
+\hline
+\hline
+\end{tabularx}
+\end{table*}
+
+
+
+
+% ==================== III. SYSTEM ARCHITECTURE \& METHODOLOGY ====================
+\section{System Architecture and Methodology}
+
+\subsection{Dual-Model Perception and Sensor Fusion}
+Fig.~\ref{fig:architecture} illustrates the overall ContextDrive architecture. A frame coordinator filters incoming frames for sequence, source, and freshness, while an adaptive scheduler prioritizes traffic detection and adjusts road-surface inference cadence under load without frame queuing:
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=1\linewidth]{architecture_updated.jpg}
+\caption{ContextDrive system architecture integrating dual on-device perception, temporal risk memory, context fusion, alert arbitration, Safe Trip Planning, and isolated hazard mapping.}
+\label{fig:architecture}
+\end{figure}
+\begin{itemize}\setlength{\itemsep}{0pt}\setlength{\parskip}{0pt}
+\item \textbf{Traffic, VRU, and Animal Detection (YOLO26-nano):} Full-frame inference detects vehicles, pedestrians, cyclists, and common road animals, grouping animal species under a generic \emph{animal} category for stable tracking and concise \emph{``Animal Ahead''} alerts.
+\item \textbf{Road-Surface Hazard Detection (YOLOv8n INT8):} Building on RoadGuard~\cite{mashrafi2026roadguard}, a quantized LiteRT model identifies longitudinal, transverse, and alligator cracks, potholes, and speed breakers. Region-of-interest and bonnet-exclusion rules keep crack filtering strict (suppressing lane lines and shadows) while keeping pothole detection sensitive enough to capture visible damage reliably.
+\end{itemize}
+Inspired by TempoRisk~\cite{le2026temporisk}, a compact temporal risk memory tracks closure, box growth, and persistence, weighted by forward-corridor alignment, ego speed, vulnerable-user priority, and hysteresis to curb false alarms. Inertial data undergoes gravity compensation, mount-tilt checks, and post-passage impact corroboration. A quality-aware fusion engine produces a 0--100 road-safety score with stationary damping, and a deterministic arbiter outputs four risk levels (\emph{Low/Moderate/High/Critical}) with data-quality status (\emph{Good/Limited/Stale}). Non-critical alerts prioritize vulnerable road users and animals over vehicles, and vehicles over road damage (confirmed potholes still save to the map silently during traffic alerts); critical corroborated hazards still escalate risk. Concise voice alerts fire strictly alongside visible warnings.
+
+\subsection{Community Sharing, Trip Planning, and Supporting Tools}
+\begin{itemize}\setlength{\itemsep}{0pt}\setlength{\parskip}{0pt}
+\item \textbf{Community Hazard Sharing:} Confirmed physical road hazards persist locally with spatial-bearing deduplication, freshness decay, and optional two-way cloud sync. \emph{Physical}, \emph{community}, and \emph{demo} tags isolate simulated data; offline use remains intact.
+\item \textbf{Proximity Warnings:} A location- and heading-aware monitor issues early warnings when approaching mapped physical or community hazards.
+\item \textbf{Safe Trip Planning:} A dedicated tab combines place search, multi-route retrieval, and arrival-time forecasts, scoring routes (0--100) by hazard exposure, weather, practicality, and coverage with saved trip history.
+\item \textbf{Replay and Configuration:} A desktop tool streams recorded video for on-device inference; in demo mode, a road-following simulated vehicle syncs playback with markers and alerts. An in-app panel manages service keys and status.
+\end{itemize}
+
+% ==================== IV. EXPERIMENTAL RESULTS AND ANALYSIS ====================
+\section{Experimental Results and Analysis}
+
+Offline validation comprised automated software tests, controlled synthetic ablations (14 traffic clips, 8 fusion cases, 3 routes), host-CPU profiling of the quantized road-hazard model (4 threads, 8 post-warmup runs, $[1,512,512,3]$), and Android dashcam replay. All executed tests passed: 166/166 Flutter tests, 8/8 executed Python desktop tests (one PySide6 worker test skipped outside its virtual environment), and 7/7 streaming-contract tests. Host-CPU YOLOv8n INT8 profiling averaged 20.71\,ms (p95: 22.62\,ms, 48.28\,FPS), reflecting single-model x86 execution rather than dual-model smartphone throughput. On-road trials and phone thermal/power profiling remain future work.
+
+\begin{table}[!b]
+\centering
+\caption{14-Clip Controlled Synthetic Traffic Benchmark}
+\label{tab:temporal_ablation}
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\renewcommand{\arraystretch}{1.04}
+\begin{tabular}{|l|c|c|c|c|c|}
+\hline
+\textbf{Variant} & \textbf{Prec.} & \textbf{Rec.} & \textbf{FAR\%} & \textbf{mHHR} & \textbf{mTTA(s)} \\
+\hline
+Frame-Only & 1.000 & 0.125 & 0.0 & 0.000 & 0.10 \\
+Simple Tracker & 0.571 & 1.000 & 100.0 & 1.000 & 3.15 \\
+EMA Baseline & 0.000 & 0.000 & 0.0 & 0.000 & 0.00 \\
+Temporal Additive & 0.889 & 1.000 & 16.7 & 1.000 & 3.05 \\
+Temporal Geom-Mean & 0.889 & 1.000 & 16.7 & 1.000 & 3.05 \\
+ContextDrive Full & 1.000 & 1.000 & 0.0 & 1.000 & 2.95 \\
+\hline
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:temporal_ablation} reports the 14-clip traffic ablation (8 positive, 6 negative): Frame-Only missed slow approaches (Rec.\,=\,0.125) and naive tracking alarmed on every negative clip (FAR\,=\,100\%), while ContextDrive achieved Prec.\,=\,1.000, Rec.\,=\,1.000, FAR\,=\,0.0\%, mHHR\,=\,1.000, and mTTA\,=\,2.95\,s with cross-lane suppression. On the 8-case fusion set, static and quality-aware scoring tied (Prec.\,=\,1.000, Rec.\,=\,0.500, F1\,=\,0.667, FPR\,=\,0.000; vision-only reached F1\,=\,0.857); targeted tests verified stationary damping (79.0$\to$89.0) and impact corroboration (0.0). On the 3-route test, coverage-aware routing selected the observed clean route (90\% coverage, 56.0\% lower hazard density) over the unsurveyed option (0\% coverage). These small synthetic tests verify logic rather than real-world accuracy.
+
+% ==================== V. CONCLUSION AND FUTURE WORK ====================
+\section{Conclusion and Future Work}
+ContextDrive integrates dual on-device vision (including generic road-animal handling and split pothole/crack filtering), inertial corroboration, priority-based alerts, two-way community hazard sharing, proximity warnings, and Safe Trip Planning on a consumer smartphone. All executed software tests passed alongside controlled ablations and host-CPU profiling. ContextDrive remains an uncalibrated advisory aid, not certified ADAS. Future work covers smartphone thermal/power profiling, external benchmarks, road trials, live navigation, and monocular depth calibration.
+
+\section*{Acknowledgment}
+The authors thank the Department of Computer Science and Engineering at Vimal Jyothi Engineering College for providing the academic environment and computational resources supporting this work. Sincere gratitude is extended to our project supervisor for technical guidance and consistent encouragement throughout the project, as well as to our classmates and peers for their constructive feedback.
+
+
+
+
+
+
+
+
+
+
+
+
+% ==================== REFERENCES ====================
+\bibliographystyle{IEEEtran}
+\bibliography{refs}          % Use the name of your .bib file WITHOUT .bib
+
+
+\end{document}

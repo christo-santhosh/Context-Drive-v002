@@ -65,6 +65,7 @@ class _PlanTripScreenState extends State<PlanTripScreen> {
   Timer? _originDebounce;
   Timer? _destDebounce;
   DateTime _departureTime = _defaultDeparture();
+  bool _includeDemoHazards = false;
 
   // Analysis / Comparison state
   TripPlanningResult? _result;
@@ -278,7 +279,9 @@ class _PlanTripScreenState extends State<PlanTripScreen> {
       List<HazardRecord> hazards = const [];
       List<({double lat, double lon, String source, DateTime observedAt})> cov = const [];
       try {
-        hazards = await rm.hazardStore.fetchAllHazards(includeSimulated: false);
+        hazards = await rm.hazardStore.fetchAllHazards(
+          includeSimulated: _includeDemoHazards,
+        );
         cov = await rm.hazardStore.fetchObservedCoverage();
       } catch (_) {}
 
@@ -288,6 +291,7 @@ class _PlanTripScreenState extends State<PlanTripScreen> {
         departureTime: dep,
         hazards: hazards,
         observedCoverage: cov,
+        includeDemoHazards: _includeDemoHazards,
       );
 
       if (!mounted) return;
@@ -730,6 +734,43 @@ class _PlanTripScreenState extends State<PlanTripScreen> {
           ],
         ),
 
+        const SizedBox(height: 14),
+        Container(
+          decoration: BoxDecoration(
+            color: _includeDemoHazards
+                ? Colors.purpleAccent.withValues(alpha: 0.12)
+                : const Color(0xFF131922),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: _includeDemoHazards
+                  ? Colors.purpleAccent.withValues(alpha: 0.6)
+                  : Colors.white12,
+            ),
+          ),
+          child: Material(
+            type: MaterialType.transparency,
+            child: SwitchListTile(
+              dense: true,
+              activeThumbColor: Colors.purpleAccent,
+              contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+              title: const Text(
+                'Include demo hazards',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              subtitle: const Text(
+                'Include manually placed & replay demo markers in route comparison',
+                style: TextStyle(color: Colors.white54, fontSize: 11),
+              ),
+              value: _includeDemoHazards,
+              onChanged: (v) => setState(() => _includeDemoHazards = v),
+            ),
+          ),
+        ),
+
         if (_errorMessage != null) ...[
           const SizedBox(height: 14),
           Container(
@@ -846,8 +887,13 @@ class _PlanTripScreenState extends State<PlanTripScreen> {
                       overflow: TextOverflow.ellipsis,
                     ),
                     Text(
-                      'Departs ${_fmtDateTime(res.departureTime)} • ${res.plans.length} route(s)',
-                      style: const TextStyle(color: Colors.white54, fontSize: 11),
+                      'Departs ${_fmtDateTime(res.departureTime)} • ${res.plans.length} route(s)'
+                      '${res.includesDemoHazards ? " • DEMO" : ""}',
+                      style: TextStyle(
+                        color: res.includesDemoHazards ? Colors.purpleAccent : Colors.white54,
+                        fontSize: 11,
+                        fontWeight: res.includesDemoHazards ? FontWeight.w700 : FontWeight.normal,
+                      ),
                     ),
                   ],
                 ),

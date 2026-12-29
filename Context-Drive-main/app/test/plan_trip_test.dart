@@ -352,6 +352,56 @@ void main() {
       expect(offlineRes.plans, isEmpty);
       expect(offlineRes.errorMessage, isNotNull);
     });
+
+    test('Excludes demo hazards by default and includes them when explicitly enabled', () async {
+      final svc = RouteRecommendationService(
+        provider: _FakeRouteProvider(const [
+          RouteOption(
+            routeId: 'r_demo',
+            name: 'Main Road',
+            distanceKm: 4.0,
+            estimatedDurationMinutes: 8.0,
+            geometry: [LatLng(10.0000, 76.3000), LatLng(10.0360, 76.3000)],
+          ),
+        ]),
+        weatherForecastService: RouteWeatherForecastService(
+          client: MockClient((_) async => throw const SocketException('offline')),
+          clock: () => tNow,
+        ),
+      );
+      final demoHazard = makeHazard(
+        'demo_pot_1',
+        RoadHazardClass.pothole,
+        10.0150,
+        76.3000,
+        source: 'demo',
+        isSimulated: true,
+      );
+
+      final excludedRes = await svc.planTrip(
+        origin: placeA,
+        destination: placeB,
+        departureTime: tDep,
+        hazards: [demoHazard],
+        observedCoverage: const [],
+        now: tNow,
+      );
+      expect(excludedRes.includesDemoHazards, isFalse);
+      expect(excludedRes.plans.single.hazardCount, 0);
+
+      final includedRes = await svc.planTrip(
+        origin: placeA,
+        destination: placeB,
+        departureTime: tDep,
+        hazards: [demoHazard],
+        observedCoverage: const [],
+        includeDemoHazards: true,
+        now: tNow,
+      );
+      expect(includedRes.includesDemoHazards, isTrue);
+      expect(includedRes.plans.single.hazardCount, 1);
+      expect(includedRes.dataCaveat, contains('Simulated demo hazards are included'));
+    });
   });
 
   group('HazardStore v3 Planned Trips Persistence', () {
@@ -441,6 +491,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 200));
 
       expect(find.text('New Planned Trip'), findsOneWidget);
+      expect(find.text('Include demo hazards'), findsOneWidget);
       expect(find.text('Analyze Routes'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
